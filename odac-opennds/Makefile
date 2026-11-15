@@ -4,6 +4,8 @@ include $(TOPDIR)/rules.mk
 # gated init script and without the stock install-time network changes.
 # patches/100-isolate-shared-dns.patch removes daemon DNS/DHCP lifecycle
 # actions; odac-opennds-check rejects configurations needing those features.
+# patches/200-tproxy-and-no-flowtable.patch lets guard-verified TPROXY flows
+# pass ndsRTR, orders mangle before dstnat, and disables nds flowtables.
 #
 # The stock routing/opennds 10.3.1-r2 recipe starts its init script from the
 # package postinst. That start_service has no "enabled" check and always runs

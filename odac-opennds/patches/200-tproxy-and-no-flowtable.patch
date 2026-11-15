@@ -1,0 +1,188 @@
+From: ODAC maintainers
+Subject: [PATCH] Support transparent proxies in ndsRTR, order mangle before dstnat, and disable flowtables
+
+1. Register ip nds_mangle ndsPRE at priority -150 (NF_IP_PRI_MANGLE) instead
+   of -100 so authenticated client packet marks (0x30000) are always applied
+   before ip nds_nat ndsPRE (priority -100) evaluates port-80 captive portal
+   DNAT rules.
+
+2. Insert "fib daddr type != local counter accept" at the top of ndsRTR in
+   ip nds_filter (hook input priority -100). When a transparent proxy on the
+   router (such as UA3F in TPROXY mode) redirects client->Internet TCP flows
+   to a local socket, packets traverse input with their remote destination IP
+   intact. Without this rule, ndsRTR treats them as router-destined traffic
+   and rejects HTTP port 80 (including OS captive-portal generate_204 probes)
+   and all non-443 ports. Router-destined packets (fib daddr type == local)
+   remain restricted by ndsRTR, while non-local TPROXY packets are policed by
+   odac_guard (priority -10) and fw4 (priority 0).
+
+3. Skip creation of openNDS software flowtables (ndsftINC / ndsftOUT) in the
+   gatewayroute helper. ODAC requires flow offloading to stay disabled so
+   revoked sessions and WAN gate closures take effect immediately through
+   odac_guard without offloaded flows bypassing filter hooks.
+
+--- a/forward_authentication_service/libs/libopennds.sh
++++ b/forward_authentication_service/libs/libopennds.sh
+@@ -1338,7 +1338,7 @@
+ 	nft add chain ip nds_filter ndsINP "{ type filter hook input priority -100 ; }" 2> /dev/null
+ 	nft add chain ip nds_filter ndsFWD "{ type filter hook forward priority -100 ; }" 2> /dev/null
+ 	nft add chain ip nds_nat ndsPRE "{ type nat hook prerouting priority -100 ; }"
+-	nft add chain ip nds_mangle ndsPRE "{ type filter hook prerouting priority -100 ; }"
++	nft add chain ip nds_mangle ndsPRE "{ type filter hook prerouting priority -150 ; }"
+ 	nft add chain ip nds_mangle ndsPOST "{ type filter hook forward priority -100 ; }"
+ 	nft add chain ip nds_mangle ndsINC
+ 	nft add chain ip nds_mangle nds_ft_INC
+@@ -1942,6 +1942,12 @@
+ 		# allow ping4 max 4 per second
+ 		nft insert rule ip nds_filter ndsRTR icmp type echo-request counter drop
+ 		nft insert rule ip nds_filter ndsRTR icmp type echo-request limit rate 4/second counter accept
++		# Allow authenticated clients past ndsRTR so odac_guard (priority -10)
++		# enforces whether the client is in @admins for router management ports.
++		nft insert rule ip nds_filter ndsRTR meta mark \& 0x00030000 == 0x00030000 counter accept
++		# Allow TPROXY-redirected client->Internet packets (non-local daddr) past
++		# ndsRTR so odac_guard (priority -10) and fw4 enforce admission policy.
++		nft insert rule ip nds_filter ndsRTR fib daddr type != local counter accept
+ 		# Block everything else
+ 		nft add rule ip nds_filter $chain counter reject
+ 	fi
+@@ -2474,69 +2480,8 @@
+ 
+ 	printf "$gatewayinterfaces"
+ 
+-	if [ "$gatewayinterfaces" != "offline" ]; then
+-		# check if flowtables exist and create or update them as required
+-
+-		# configure download flowtable
+-
+-		wandevices=""
+-
+-		for gatewayroute in $gatewayinterfaces; do
+-			wandevice=$(echo "$gatewayroute" | awk -F "," '{printf "%s", $2}')
+-			if [ -z "$wandevices" ]; then
+-				wandevices="$wandevice"
+-			else
+-				wandevices=", $wandevice"
+-			fi
+-		done
+-
+-		handle=$(nft -a list flowtables | grep -w "ndsftINC" | awk -F "handle " '{printf "%s", $2}')
+-
+-		if [ ! -z "$handle" ]; then
+-			ftdevices=$(nft -a list flowtables | grep -w -A 4 "ndsftINC" | awk -F "devices = " 'NF>1 {printf "%s", $2}')
+-
+-			if [ "$ftdevices" != "{ $wandevices }" ]; then
+-
+-				rulehandles=$(nft -a list chain ip nds_mangle nds_ft_INC | grep "@ndsftINC"| awk -F "handle " '{printf "%s ", $2}')
+-
+-				for rulehandle in $rulehandles; do
+-					nft delete rule ip nds_mangle nds_ft_INC handle "$rulehandle"
+-				done
+-
+-				nft delete flowtable ip nds_mangle handle "$handle"
+-				nft add flowtable ip nds_mangle ndsftINC "{ hook ingress priority -100 ; devices = { $wandevices } ; }" 2> /dev/null
+-				nft add rule ip nds_mangle nds_ft_INC flow offload @ndsftINC counter
+-				nft add rule ip nds_mangle nds_ft_INC counter return
+-			fi
+-		else
+-			nft add flowtable ip nds_mangle ndsftINC "{ hook ingress priority -100 ; devices = { $wandevices } ; }" 2> /dev/null
+-			nft add rule ip nds_mangle nds_ft_INC meta l4proto { tcp, udp } flow offload @ndsftINC counter
+-			nft add rule ip nds_mangle nds_ft_INC counter return
+-		fi
+-	fi
+-
+-	# add upload flowtable
+-
+-	fttest=$(nft list flowtable ip nds_filter ndsftOUT &> /dev/null ; echo $?)
+-
+-	if [ $fttest -gt 0 ]; then
+-		option="gatewayinterface"
+-		get_option_from_config
+-
+-		if [ -z "$gatewayinterface" ]; then
+-			gatewayinterface="br-lan"
+-		fi
+-
+-		nft add flowtable ip nds_filter ndsftOUT "{ hook ingress priority -100 ; devices = { $gatewayinterface } ; }"
+-	fi
+-
+-	ftruletest=$(nft list chain ip nds_filter nds_ft_OUT 2> /dev/null | grep -q -w "meta l4proto"; echo $?)
+-
+-	if [ $ftruletest -gt 0 ]; then
+-		nft add rule ip nds_filter nds_ft_OUT meta l4proto { tcp, udp } flow offload @ndsftOUT counter
+-		nft add rule ip nds_filter nds_ft_OUT counter return
+-	fi
+-
++	# ODAC requires flow offloading disabled so established TCP/UDP flows never
++	# bypass odac_guard on session revocation or WAN gate closure.
+ 	exit 0
+ 
+ elif [ "$1" = "clientaddress" ]; then
+--- a/src/http_microhttpd.c
++++ b/src/http_microhttpd.c
+@@ -750,8 +750,20 @@
+ 	 */
+ 	if (is_foreign_hosts(connection, host)) {
+ 		// might happen if the firewall rule isn't yet installed
++		if (config->fas_port) {
++			redirect_to_us = safe_calloc(QUERYMAXLEN);
++			if (redirect_to_us) {
++				safe_snprintf(redirect_to_us, QUERYMAXLEN, "http://%s%s", host, url);
++				ret = send_redirect_temp(connection, client, redirect_to_us);
++				free(redirect_to_us);
++				return ret;
++			}
++		}
+ 			return send_error(connection, 511);
+ 	}
++	if (config->fas_port && !config->login_option_enabled) {
++		return send_redirect_temp(connection, client, config->fas_url);
++	}
+ 
+ 	if (check_authdir_match(url, config->denydir)) {
+ 		debug(LOG_NOTICE, "Deauthentication request - client  [%s]", client->mac);
+@@ -1172,6 +1184,9 @@
+ 	// Did user just access gatewayaddress:gatewayport directly or by redirect
+ 	if (strcmp(url, "/") == 0) {
+ 		if (strcmp(host, config->gw_address) == 0 || strcmp(host, config->gw_ip) == 0 || strcmp(host, config->gw_fqdn) == 0) {
++			if (config->fas_port) {
++				return redirect_to_splashpage(connection, client, host, url);
++			}
+ 			return send_error(connection, 511);
+ 		}
+ 	}
+@@ -1228,6 +1243,9 @@
+ 		return ret;
+ 	}
+ 
++	if (config->fas_port && !config->login_option_enabled) {
++		return redirect_to_splashpage(connection, client, host, url);
++	}
+ 	// no special handling left - try to serve static content to the user
+ 	return serve_file(connection, client, url);
+ }
+@@ -1903,6 +1921,9 @@
+ 		ret = MHD_queue_response(connection, MHD_HTTP_SERVICE_UNAVAILABLE, response);
+ 		break;
+ 	case 511:
++		if (config->fas_port) {
++			return send_redirect_temp(connection, NULL, config->fas_url);
++		}
+ 		get_client_ip(ip, connection);
+ 
+ 		page_511 = safe_calloc(HTMLMAXSIZE);
+--- a/forward_authentication_service/libs/get_client_interface.sh
++++ b/forward_authentication_service/libs/get_client_interface.sh
+@@ -71,10 +71,8 @@
+ 		if [ ! -z "$macscan" ]; then
+ 			clientlocalif=$interface
+ 			break
+-		else
+-			clientlocalip=$(ip -4 neigh | awk -F ' ' 'match($s,"'"$mac"' ")>0 {printf $1}')
+-			ping=$(ping -W 1 -c 1 $clientlocalip)
+-			meshmac=$(iw dev $interface mpp dump | awk -F "$mac " 'NF>1{printf $2}')
++		elif iw dev $interface info 2>/dev/null | grep -q "type mesh point"; then
++			meshmac=$(iw dev $interface mpp dump 2>/dev/null | awk -F "$mac " 'NF>1{printf $2}')
+ 			if [ ! -z "$meshmac" ]; then
+ 				clientmeshif=$meshmac
+ 			fi
+ 		fi
