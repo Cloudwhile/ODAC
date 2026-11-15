@@ -118,7 +118,7 @@ function fmtRate(k, inheritLabel) {
 
 var STATUS = {
 	ACTIVE: [ '正常', 'ok' ], PENDING: [ '待审批', 'warn' ], REJECTED: [ '已拒绝', 'muted' ],
-	DISABLED: [ '已暂停', 'muted' ], BANNED: [ '已封禁', 'bad' ],
+	DISABLED: [ '已暂停', 'muted' ], BANNED: [ '已封禁', 'bad' ], ADMIN: [ '管理员', 'info' ],
 	ONLINE: [ '在线', 'ok' ], REAUTHENTICATING: [ '重新认证中', 'warn' ],
 	AUTH_REQUIRED: [ '需要认证', 'bad' ], OFFLINE: [ '离线', 'bad' ], UNKNOWN: [ '未知', 'muted' ],
 	WHITELIST: [ '白名单', 'ok' ], BLACKLIST: [ '黑名单', 'bad' ], NONE: [ '默认', 'muted' ]
@@ -130,6 +130,13 @@ function badge(v) {
 }
 
 function errorBox(e, what) {
+	if (e.code === 'NOT_ENABLED')
+		return el('div', { 'class': 'alert-message notice odac-note', 'role': 'status' }, [
+			el('strong', {}, _('ODAC 尚未启用。')), ' ',
+			_('后端服务 odacd 只在启用后运行，因此暂无数据。请在路由器上运行 '),
+			el('code', {}, '/usr/libexec/odac-setup --enable'),
+			_('（带预检与失败回滚）。网络与 TLS 参数可先在“系统设置”中修改。')
+		]);
 	return el('div', { 'class': 'alert-message warning odac-error' }, [
 		el('strong', {}, (what ? what + '：' : '') + _('加载失败')), ' ',
 		el('code', {}, e.code), ' ', e.message
@@ -152,15 +159,117 @@ function act(method, params, okMsg, after) {
 	}, function(e) { notify(e); });
 }
 
-function confirmDialog(title, body, label, danger, fn) {
+function confirmDialog(title, body, label, danger, fn, onCancel) {
+	var done = false;
+	function cancel() { if (done) return; done = true; ui.hideModal(); if (onCancel) onCancel(); }
 	ui.showModal(title, [
-		el('div', {}, body),
-		el('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, _('取消')), ' ',
-			E('button', { 'class': 'btn ' + (danger ? 'cbi-button-negative' : 'cbi-button-positive'),
-				'click': function() { ui.hideModal(); fn(); } }, label)
+		el('div', { 'class': 'odac-modal-body' }, body),
+		el('div', { 'class': 'right odac-modal-actions' }, [
+			E('button', { 'type': 'button', 'class': 'btn', 'click': cancel }, _('取消')), ' ',
+			E('button', { 'type': 'button', 'class': 'btn ' + (danger ? 'cbi-button-negative' : 'cbi-button-positive'),
+				'click': function() { done = true; ui.hideModal(); fn(); } }, label)
 		])
 	]);
+}
+
+function uploadFile(path, file, uiFallback) {
+	if (typeof FormData !== 'undefined' && typeof fetch === 'function' && typeof L !== 'undefined' && L.env && L.env.cgi_base) {
+		var data = new FormData();
+		data.append('sessionid', (rpc && typeof rpc.getSessionID === 'function') ? rpc.getSessionID() : (L.env.sessionid || ''));
+		data.append('filename', path);
+		data.append('filedata', file);
+		return fetch(L.env.cgi_base + '/cgi-upload', { method: 'POST', body: data, credentials: 'same-origin' }).then(function(res) {
+			return res.json().catch(function() { return null; }).then(function(reply) {
+				if (!res.ok || (reply && reply.failure))
+					throw new OdacError('UPLOAD', (reply && (reply.message || reply.failure)) || ('HTTP ' + res.status));
+				return reply;
+			});
+		}, function(err) {
+			throw new OdacError('UPLOAD', (err && err.message) ? err.message : String(err));
+		});
+	}
+	return (uiFallback || ui).uploadFile(path, file);
+}
+
+/*
+ * LuCI's E()/dom.attr() calls setAttribute() for every non-null value, so a
+ * boolean attribute given as false is still PRESENT ("disabled=false") and
+ * the control is disabled. Boolean attributes must be '' (on) or null (off).
+ */
+function flag(on) { return on ? '' : null; }
+
+/* Card: themed cbi-section with header (title, description, tools), body and footer actions. */
+function card(title, children, opts) {
+	opts = opts || {};
+	var head = (title || opts.tools) ? el('div', { 'class': 'odac-card-head' }, [
+		el('div', { 'class': 'odac-card-title' }, [
+			title ? el('h3', {}, title) : null,
+			opts.count != null ? el('span', { 'class': 'odac-count' }, String(opts.count)) : null
+		]),
+		opts.tools ? el('div', { 'class': 'odac-card-tools' }, opts.tools) : null
+	]) : null;
+	return el('div', { 'class': 'cbi-section odac-card' + (opts.cls ? ' ' + opts.cls : ''), 'id': opts.id || null }, [
+		head,
+		opts.descr ? el('p', { 'class': 'odac-card-descr' }, opts.descr) : null,
+		el('div', { 'class': 'odac-card-body' }, children),
+		opts.actions ? el('div', { 'class': 'odac-card-foot' }, opts.actions) : null
+	]);
+}
+
+/* Stat tile. tone: ok | warn | bad | info | muted. href makes it a link. */
+function stat(label, value, opts) {
+	opts = opts || {};
+	var inner = [
+		el('div', { 'class': 'odac-stat-label' }, label),
+		el('div', { 'class': 'odac-stat-value' }, value),
+		opts.hint ? el('div', { 'class': 'odac-stat-hint' }, opts.hint) : null
+	];
+	return el(opts.href ? 'a' : 'div', { 'class': 'odac-stat odac-tone-' + (opts.tone || 'muted'), 'href': opts.href || null }, inner);
+}
+
+function button(label, cls, fn, attrs) {
+	var a = Object.assign({ 'type': 'button', 'class': 'btn cbi-button' + (cls ? ' ' + cls : ''), 'click': fn }, attrs || {});
+	if ('disabled' in a && !a.disabled && a.disabled !== '') a.disabled = null;
+	return E('button', a, label);
+}
+
+/* Accessible switch (styled checkbox). */
+function toggle(checked, label, onChange, disabled) {
+	var id = 'odac-sw-' + (++fieldSeq);
+	var input = E('input', { 'id': id, 'type': 'checkbox', 'role': 'switch', 'aria-label': label });
+	input.checked = !!checked; input.disabled = !!disabled;
+	if (onChange) input.addEventListener('change', function() { onChange(input.checked, input); });
+	return { input: input, node: el('label', { 'for': id, 'class': 'odac-switch' + (disabled ? ' is-disabled' : '') }, [ input, el('span', { 'class': 'odac-switch-track', 'aria-hidden': 'true' }), el('span', { 'class': 'odac-switch-label' }, label) ]) };
+}
+
+/* Simple tabs; the active tab survives reloads through location.hash. */
+function tabs(list) {
+	var nav = el('div', { 'class': 'odac-tabs', 'role': 'tablist' }), panes = el('div', { 'class': 'odac-tab-panes' });
+	var want = (location.hash || '').replace(/^#/, ''), btns = [];
+	if (!list.some(function(t) { return t.id === want; })) want = list[0].id;
+	function show(id) {
+		list.forEach(function(t, i) {
+			var on = t.id === id;
+			btns[i].setAttribute('aria-selected', on ? 'true' : 'false');
+			btns[i].classList.toggle('is-active', on);
+			t.pane.hidden = !on;
+		});
+		if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '#' + id);
+	}
+	list.forEach(function(t) {
+		var b = E('button', { 'type': 'button', 'class': 'odac-tab', 'role': 'tab', 'click': function() { show(t.id); } }, t.title);
+		btns.push(b); nav.appendChild(b);
+		t.pane = el('div', { 'class': 'odac-tab-pane', 'role': 'tabpanel' }, t.content);
+		panes.appendChild(t.pane);
+	});
+	show(want);
+	return el('div', { 'class': 'odac-tabset' }, [ nav, panes ]);
+}
+
+/* Page root: scopes the stylesheet and keeps every view on one layout. */
+function page(children) {
+	css();
+	return el('div', { 'class': 'odac-page' }, children);
 }
 
 /* Rate editor: select inherit / unlimited / custom + Mbps number. */
@@ -188,9 +297,16 @@ function rateField(label, value) {
 	};
 }
 
-function field(label, input, hint) {
-	return el('div', { 'class': 'odac-field' }, [ el('label', {}, label), input, hint ? el('small', {}, hint) : null ]);
+function field(label, input, hint, suffix) {
+	var id = input.id || ('odac-f-' + (++fieldSeq));
+	input.id = id;
+	return el('div', { 'class': 'odac-field' }, [
+		el('label', { 'for': id }, label),
+		suffix ? el('div', { 'class': 'odac-input-group' }, [ input, el('span', { 'class': 'odac-suffix' }, suffix) ]) : input,
+		hint ? el('small', {}, hint) : null
+	]);
 }
+var fieldSeq = 0;
 
 /*
  * Sortable/searchable table. cols: [{key,label,render?(row),sort?(row)}]
@@ -272,14 +388,18 @@ function searchBox(placeholder, tbl) {
 }
 
 function css() {
-	if (document.getElementById('odac-css')) return;
-	var l = E('link', { 'id': 'odac-css', 'rel': 'stylesheet', 'href': L.resource('odac/odac.css') });
+	if (typeof document === 'undefined' || document.getElementById('odac-css')) return;
+	var ver = (typeof L !== 'undefined' && L.env && L.env.resource_version) ? String(L.env.resource_version) : '';
+	var l = E('link', { 'id': 'odac-css', 'rel': 'stylesheet', 'href': L.resource('odac/odac.css') + '?v=' + encodeURIComponent((ver ? ver + '-' : '') + '20261115-2') });
 	document.head.appendChild(l);
 }
 
-function header(title, sub) {
+function header(title, sub, tools) {
 	css();
-	return el('div', { 'class': 'odac-head' }, [ el('h2', {}, title), sub ? el('p', { 'class': 'cbi-section-descr' }, sub) : null ]);
+	return el('div', { 'class': 'odac-head' }, [
+		el('div', { 'class': 'odac-head-text' }, [ el('h2', {}, title), sub ? el('p', { 'class': 'cbi-section-descr' }, sub) : null ]),
+		tools ? el('div', { 'class': 'odac-head-tools' }, tools) : null
+	]);
 }
 
 function macWarning() {
@@ -291,7 +411,8 @@ function macWarning() {
 
 return baseclass.extend({
 	call: call, runJob: runJob, load: load, txt: txt, el: el, fmtTime: fmtTime, fmtBytes: fmtBytes, fmtRate: fmtRate,
-	badge: badge, errorBox: errorBox, notify: notify, ok: ok, act: act, confirm: confirmDialog,
+	badge: badge, errorBox: errorBox, notify: notify, ok: ok, act: act, confirm: confirmDialog, uploadFile: uploadFile,
 	rateField: rateField, field: field, table: table, searchBox: searchBox, header: header,
-	macWarning: macWarning, OdacError: OdacError, STATUS: STATUS
+	macWarning: macWarning, OdacError: OdacError, STATUS: STATUS,
+	flag: flag, card: card, stat: stat, button: button, toggle: toggle, tabs: tabs, page: page
 });

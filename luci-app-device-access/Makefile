@@ -42,8 +42,10 @@ endef
 define Package/luci-app-device-access/postinst
 #!/bin/sh
 [ -n "$$IPKG_INSTROOT" ] || {
-	rm -f /tmp/luci-indexcache
-	/etc/init.d/rpcd reload 2>/dev/null
+	rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+	[ -e /lib/apk/db/installed ] && touch /lib/apk/db/installed 2>/dev/null || true
+	[ -e /usr/lib/opkg/status ] && touch /usr/lib/opkg/status 2>/dev/null || true
+	/etc/init.d/rpcd reload 2>/dev/null || true
 }
 exit 0
 endef
