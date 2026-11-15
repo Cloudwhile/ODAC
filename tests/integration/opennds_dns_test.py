@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CHECKER = ROOT / 'odac-opennds/files/usr/libexec/odac-opennds-check'
 
 LIB = r'''config_load() { [ "$1" = opennds ] && [ "${LOAD_ERROR:-0}" = 0 ]; }

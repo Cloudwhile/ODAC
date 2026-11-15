@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
     'apk_content', ROOT / 'scripts/check-apk-content.py')
 checker = importlib.util.module_from_spec(SPEC)

@@ -18,12 +18,13 @@
 #      admits guard-verified non-local TPROXY packets without opening local
 #      router services.
 #
-# Run as   unshare -rnm sh tests/platform_firewall_tproxy.sh
+# Run as   unshare -rnm sh tests/platform/firewall_tproxy_test.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-fw="$here/../device-access/files/usr/libexec/odac-firewall"
-fw_inc="$here/../device-access/files/etc/odac/firewall-include"
-nds_patch="$here/../odac-opennds/patches/200-tproxy-and-no-flowtable.patch"
+repo=$here/..; [ -d "$repo/device-access" ] || repo=$here/../..
+fw="$repo/device-access/files/usr/libexec/odac-firewall"
+fw_inc="$repo/device-access/files/etc/odac/firewall-include"
+nds_patch="$repo/odac-opennds/patches/200-tproxy-and-no-flowtable.patch"
 [ "$(id -u)" -eq 0 ] || { echo 'run inside unshare -rnm' >&2; exit 2; }
 mount -t tmpfs tmpfs /run; mkdir -p /run/netns /run/bin
 mount -t sysfs sysfs /sys

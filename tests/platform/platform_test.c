@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Host tests for ODAC platform code. Run: sh tests/run_platform_tests.sh
+ * Host tests for ODAC platform code. Run: sh tests/platform/run.sh
  * (builds with compile-time fixture paths and runs inside unshare -rnm).
- * Fixture doubles live only under tests/ and are selected at compile time.
+ * Fixture doubles live only under tests/platform/fixtures/ and are selected at compile time.
  */
 #define _GNU_SOURCE
 #include "platform.h"

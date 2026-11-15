@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-SOURCE = (Path(__file__).resolve().parents[1] / 'device-access/files/usr/libexec/odac-config-job').read_text()
+SOURCE = (Path(__file__).resolve().parents[2] / 'device-access/files/usr/libexec/odac-config-job').read_text()
 
 
 class Jobs(unittest.TestCase):

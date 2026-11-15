@@ -16,7 +16,7 @@
 #     variants in a source recipe. Feed installation alone does not establish
 #     which variant causes compilation. CI shows GnuTLS using host gettext's
 #     autopoint. The generated dependency graph is saved with the diagnostics
-#     so the edges can be read, not inferred (docs/root-cause.md). Keep
+#     so the edges can be read, not inferred. Keep
 #     dependencies intact.
 #
 #   * The SDK ships no .config. A minimal configuration is written first and
@@ -244,7 +244,7 @@ printf '\n==> building\n'
 # which depends on the Argon2 library and odac-opennds, so this goal builds
 # all four; the result is checked below. Four separate runs repeated work in
 # CI: package/kernel/linux was packaged in three of them and GnuTLS was
-# compiled twice (docs/root-cause.md). The job count only adds parallelism;
+# compiled twice across separate runs. The job count only adds parallelism;
 # the selected packages and their dependencies are unchanged.
 jobs=${ODAC_BUILD_JOBS:-$(nproc)}
 case "$jobs" in

@@ -5,7 +5,7 @@
 # built every architecture would waste the whole point of the change, so the
 # matrix content is checked, not just the scope label.
 set -eu
-project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+project=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 scope_script="$project/scripts/resolve-scope.sh"
 
 PASS=0

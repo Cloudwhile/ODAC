@@ -31,7 +31,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(cd "$HERE/.." && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
 LIBEXEC=$ROOT/device-access/files/usr/libexec
 UCIDEFS=$ROOT/device-access/files/etc/uci-defaults
 

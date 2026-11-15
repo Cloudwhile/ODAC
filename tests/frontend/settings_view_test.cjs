@@ -1,10 +1,10 @@
 'use strict';
-// Run with: node --test tests/settings_view_test.cjs
+// Run with: node --test tests/frontend/settings_view_test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const resDir = path.join(__dirname, '../luci-app-device-access/htdocs/luci-static/resources');
+const resDir = path.join(__dirname, '../../luci-app-device-access/htdocs/luci-static/resources');
 const source = fs.readFileSync(path.join(resDir, 'view/device-access/settings.js'), 'utf8');
 const commonSource = fs.readFileSync(path.join(resDir, 'odac/common.js'), 'utf8');
 

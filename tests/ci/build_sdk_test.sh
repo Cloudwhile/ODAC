@@ -4,7 +4,7 @@
 # The stub "feeds" and "make" record what the build script asked for, so the
 # assertions check the real interface usage rather than a description of it.
 set -eu
-project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+project=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 sdk="$work/openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64"

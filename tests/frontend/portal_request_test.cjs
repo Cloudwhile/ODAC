@@ -1,12 +1,12 @@
 'use strict';
-// Run with: node --test tests/portal_request_test.cjs
+// Run with: node --test tests/frontend/portal_request_test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../device-access/files/www/odac/portal.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../device-access/files/www/odac/portal.js'), 'utf8');
 // Expose the real request implementation without starting the portal DOM.
 const requestSource = source.slice(0, source.indexOf('  function set(')) + 'globalThis.request = req; })();';
 function client(fetch) {

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-PROJECT = Path(__file__).resolve().parent.parent
+PROJECT = Path(__file__).resolve().parents[2]
 LIBEXEC = PROJECT / 'device-access/files/usr/libexec'
 
 # One stub serves every external command. "uci -c DIR set|add_list" appends

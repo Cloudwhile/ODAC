@@ -11,9 +11,9 @@ import unittest
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-CHECK = runpy.run_path(str(ROOT / "tests/workflow_check.py"))["check"]
-WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/build-apk.yml").read_text())
+ROOT = Path(__file__).resolve().parents[2]
+CHECK = runpy.run_path(str(ROOT / "tests/ci/workflow_check.py"))["check"]
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
 ROWS = [line.split() for line in (ROOT / "scripts/targets.txt").read_text().splitlines()
         if line.strip() and not line.lstrip().startswith("#")]
 

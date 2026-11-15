@@ -32,10 +32,11 @@
 # source address gives it a way back to the client. That is what makes the
 # masquerade observable.
 #
-# Run as   unshare -rnm sh tests/platform_firewall_egress.sh
+# Run as   unshare -rnm sh tests/platform/firewall_egress_test.sh
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-fw="$here/../device-access/files/usr/libexec/odac-firewall"
+repo=$here/..; [ -d "$repo/device-access" ] || repo=$here/../..
+fw="$repo/device-access/files/usr/libexec/odac-firewall"
 [ "$(id -u)" -eq 0 ] || { echo 'run inside unshare -rnm' >&2; exit 2; }
 mount -t tmpfs tmpfs /run; mkdir -p /run/netns
 mount -t sysfs sysfs /sys

@@ -1,9 +1,11 @@
 build/
+dist/
 *.o
 *.a
 *.apk
 __pycache__/
 *.pyc
+.DS_Store
 
 # Privacy: certificates, keys, databases, logs and local env files stay out.
 *.pem

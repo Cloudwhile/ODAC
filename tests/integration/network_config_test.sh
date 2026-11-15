@@ -2,7 +2,7 @@
 # Execute the real shell rollback and permission logic with service boundaries
 # stubbed; no root, UCI installation, or mutation of the host is required.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 helper=$root/device-access/files/usr/libexec/odac-network-config
 rpc=$root/device-access/files/usr/libexec/odac-rpc
 preflight=$root/device-access/files/usr/libexec/odac-preflight

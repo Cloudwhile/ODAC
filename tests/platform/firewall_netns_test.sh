@@ -1,11 +1,12 @@
 #!/bin/sh
 # Real kernel nftables test for odac-firewall. Never touches host networking:
-# run as   unshare -rnm sh tests/platform_firewall_netns.sh
+# run as   unshare -rnm sh tests/platform/firewall_netns_test.sh
 # It creates an unprivileged user+network+mount namespace with nested netns.
 # Topology: client(10.250.5.2, c0) -- router(odactest0 / up0) -- internet(198.51.100.1)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-fw="$here/../device-access/files/usr/libexec/odac-firewall"
+repo=$here/..; [ -d "$repo/device-access" ] || repo=$here/../..
+fw="$repo/device-access/files/usr/libexec/odac-firewall"
 [ "$(id -u)" -eq 0 ] || { echo 'run inside unshare -rnm' >&2; exit 2; }
 mount -t tmpfs tmpfs /run; mkdir -p /run/netns
 mount -t sysfs sysfs /sys
