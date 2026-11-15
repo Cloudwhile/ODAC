@@ -30,6 +30,19 @@ struct json_object *portal_dispatch(struct odac *c,struct json_object *r,struct 
  json_object_put(client);
  /* Tokens are accepted only from the trusted request envelope, never params. */
  struct core_session *s=session_find(c,core_str(r,"token"),mac);
+ if(!strcmp(method,"landing")) {
+  time_t expiry=0; int kind=policy_kind(c,mac,&expiry);
+  struct core_session *active=session_by_mac(c,mac);
+  int has_session=active && session_valid(c,active);
+  int eligible=has_session || kind==POLICY_WHITELIST || (!RT(c)->portal_enabled && kind==POLICY_NONE);
+  if(eligible && !grant_has(c,mac) && RT(c)->online && !core_pending(c)) policy_enforce(c,mac);
+  int admitted=eligible && RT(c)->online && !core_pending(c) && grant_has(c,mac);
+  if(admitted && has_session) session_touch(c,active);
+  struct json_object *o=json_object_new_object();
+  json_object_object_add(o,"admitted",json_object_new_boolean(admitted));
+  json_object_object_add(o,"has_session",json_object_new_boolean(has_session));
+  return core_ok(o);
+ }
  if(!strcmp(method,"status")) {
   if(peer->csrf_expires<=RT(c)->now) {
    if(core_random(peer->csrf)) return core_error("CRYPTO_FAILED","Randomness unavailable");
@@ -39,8 +52,11 @@ struct json_object *portal_dispatch(struct odac *c,struct json_object *r,struct 
   core_addstr(o,"csrf",peer->csrf); core_addstr(o,"mac",mac);
   json_object_object_add(o,"text",core_portal_texts(c));
   time_t expiry=0; int kind=policy_kind(c,mac,&expiry);
-  if(!grant_has(c,mac) && RT(c)->online && !core_pending(c) && (s || kind==POLICY_WHITELIST || (!RT(c)->portal_enabled && kind==POLICY_NONE)))
+  struct core_session *active=session_by_mac(c,mac);
+  int has_active=active && session_valid(c,active);
+  if(!grant_has(c,mac) && RT(c)->online && !core_pending(c) && (s || has_active || kind==POLICY_WHITELIST || (!RT(c)->portal_enabled && kind==POLICY_NONE)))
    policy_enforce(c,mac);
+  if(s && RT(c)->online && grant_has(c,mac)) session_touch(c,s);
   core_addstr(device,"mac",mac); core_addstr(device,"ip",ip); core_addstr(device,"policy",policy_name(kind));
   json_object_object_add(o,"device",device); json_object_object_add(session,"active",json_object_new_boolean(s!=NULL));
   if(s) {
@@ -51,15 +67,16 @@ struct json_object *portal_dispatch(struct odac *c,struct json_object *r,struct 
   }
   json_object_object_add(o,"session",session);
   json_object_object_add(o,"authenticated",json_object_new_boolean(s!=NULL));
+  json_object_object_add(o,"reverify_required",json_object_new_boolean(has_active));
   json_object_object_add(o,"portal_enabled",json_object_new_boolean(RT(c)->portal_enabled));
-  json_object_object_add(o,"granted",json_object_new_boolean(RT(c)->online && (grant_has(c,mac) || (s && s->authorized)))); return core_ok(o);
+  json_object_object_add(o,"granted",json_object_new_boolean(RT(c)->online && (grant_has(c,mac) || (s && s->authorized) || has_active))); return core_ok(o);
  }
  if(strcmp(method,"register") && strcmp(method,"login") && strcmp(method,"logout")) return core_error("METHOD","Unknown portal method");
  if(!core_bool(r,"https")) return core_error("HTTPS_REQUIRED","HTTPS required");
  if(peer->csrf_expires<=RT(c)->now || !core_equal(peer->csrf,core_str(p,"csrf"))) return core_error("CSRF","Invalid or expired CSRF token");
  if(!strcmp(method,"logout")) {
   if(!s) return core_error("SESSION","Valid session required");
-  session_drop(s); return core_enforced(core_deauth(c,mac,1),json_object_new_object());
+  return core_enforced(session_revoke_mac(c,mac),json_object_new_object());
  }
  /* With the portal disabled the network is open: no account may log in. */
  if(!RT(c)->portal_enabled) return core_error("PORTAL_DISABLED","The portal is disabled");

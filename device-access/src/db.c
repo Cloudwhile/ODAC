@@ -83,17 +83,18 @@ int db_init(struct odac *c)
  int version=-1;
  if (s && sqlite3_step(s)==SQLITE_ROW) version=sqlite3_column_int(s,0);
  sqlite3_finalize(s);
- if (version<0 || version>4) return -1;
+ if (version<0 || version>5) return -1;
  if (!version && db_exec(c,
  "BEGIN IMMEDIATE;"
  "CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('PENDING','ACTIVE','REJECTED','DISABLED','BANNED')),created_at INTEGER NOT NULL,last_login INTEGER,expires_at INTEGER,max_devices INTEGER NOT NULL DEFAULT 3,upload_kbps INTEGER,download_kbps INTEGER,is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0,1)));"
  "CREATE TABLE registration_requests(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,receipt TEXT NOT NULL UNIQUE,note TEXT,mac TEXT,ip TEXT,hostname TEXT,created_at INTEGER NOT NULL);"
  "CREATE TABLE devices(mac TEXT PRIMARY KEY,alias TEXT NOT NULL DEFAULT '',first_seen INTEGER NOT NULL,hostname TEXT,ipv4 TEXT,ipv6 TEXT,access_type TEXT,ssid TEXT,interface TEXT,last_seen INTEGER,upload_bytes INTEGER,download_bytes INTEGER);"
- "CREATE TABLE device_bindings(mac TEXT REFERENCES devices(mac) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,PRIMARY KEY(mac,user_id));"
+ "CREATE TABLE device_bindings(mac TEXT REFERENCES devices(mac) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,created_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(mac,user_id));"
  "CREATE TABLE device_policies(mac TEXT PRIMARY KEY REFERENCES devices(mac) ON DELETE CASCADE,policy TEXT NOT NULL DEFAULT 'NONE' CHECK(policy IN ('NONE','WHITELIST','BLACKLIST')),expires_at INTEGER,upload_kbps INTEGER,download_kbps INTEGER);"
+ "CREATE TABLE sessions(token TEXT PRIMARY KEY,mac TEXT NOT NULL UNIQUE REFERENCES devices(mac) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at INTEGER NOT NULL,last_seen INTEGER NOT NULL,expires_at INTEGER NOT NULL);"
  "CREATE TABLE audit_logs(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL DEFAULT 'system',action TEXT NOT NULL,target TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '');"
  "CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);"
- "PRAGMA application_id=1329873219; PRAGMA user_version=4; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
+ "PRAGMA application_id=1329873219; PRAGMA user_version=5; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
  if (version==1 && db_exec(c,"BEGIN IMMEDIATE; ALTER TABLE audit_logs ADD COLUMN actor TEXT NOT NULL DEFAULT 'system'; ALTER TABLE audit_logs ADD COLUMN detail TEXT NOT NULL DEFAULT ''; ALTER TABLE registration_requests ADD COLUMN ip TEXT; ALTER TABLE registration_requests ADD COLUMN hostname TEXT; PRAGMA user_version=3; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
  if (version==2 && db_exec(c,"BEGIN IMMEDIATE; ALTER TABLE registration_requests ADD COLUMN ip TEXT; ALTER TABLE registration_requests ADD COLUMN hostname TEXT; PRAGMA user_version=3; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
  if ((version==1 || version==2 || version==3) && db_exec(c,
@@ -110,6 +111,11 @@ int db_init(struct odac *c)
  "PRAGMA user_version=4; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
  if (db_scalar(c,"SELECT count(*) FROM pragma_table_info('users') WHERE name='is_admin'",0)==0 &&
      db_exec(c,"BEGIN IMMEDIATE; ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0,1)); COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
+ if (version>=1 && version<5) {
+  if (db_scalar(c,"SELECT count(*) FROM pragma_table_info('device_bindings') WHERE name='created_at'",0)==0 &&
+      db_exec(c,"BEGIN IMMEDIATE; ALTER TABLE device_bindings ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
+  if (db_exec(c,"BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,mac TEXT NOT NULL UNIQUE REFERENCES devices(mac) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at INTEGER NOT NULL,last_seen INTEGER NOT NULL,expires_at INTEGER NOT NULL); PRAGMA user_version=5; COMMIT;")) { db_exec(c,"ROLLBACK"); return -1; }
+ }
  s=db_prepare(c,"PRAGMA quick_check");
  int valid=s && sqlite3_step(s)==SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(s,0),"ok");
  sqlite3_finalize(s);

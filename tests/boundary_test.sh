@@ -77,6 +77,68 @@ out=$(env -i ODAC_TEST_CONFIG="$CONFIG" QUERY_STRING='redir=https://evil.test' H
 contains "landing redirects to the configured hostname" "$out" 'Location: https://portal.odac.lan:8443/'
 absent "landing ignores attacker Host and query" "$out" 'evil.test'
 
+python3 - "$BUILD/odac-portal-test" "$BUILD/landing" "$WORK/landing.sock" "$WORK/landing.cfg" <<'PY'
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+
+portal_bin, landing_bin, sock_path, cfg_path = sys.argv[1:5]
+with open(cfg_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "enabled": 1, "interface": "br-odac", "gateway": "192.168.43.1",
+        "portal_hostname": "portal.odac.lan", "portal_https_port": 8443,
+        "tls_cert": "/etc/odac/portal.crt", "tls_key": "/etc/odac/portal.key",
+        "socket_path": sock_path, "status_file": "/tmp/odac-test-upstream.status",
+    }, f)
+os.chmod(cfg_path, 0o600)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(8)
+
+def serve():
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            break
+        with conn:
+            req = json.loads(conn.recv(65536).decode())
+            m = req.get("method")
+            if m == "login":
+                rep = {"ok": True, "data": {"token": "tok1234", "expires_at": 9999999, "expires_in": 604800}}
+            elif m == "landing":
+                rep = {"ok": True, "data": {"admitted": True, "has_session": True}}
+            else:
+                rep = {"ok": True, "data": {}}
+            conn.sendall(json.dumps(rep).encode() + b"\n")
+
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+
+base_env = {"ODAC_TEST_CONFIG": cfg_path, "REMOTE_ADDR": "192.168.43.20"}
+login_body = '{"username":"a","password":"b","csrf":"c"}'
+p_login = subprocess.run([portal_bin], input=login_body, text=True, capture_output=True, env={
+    **base_env, "QUERY_STRING": "action=login", "REQUEST_METHOD": "POST", "HTTPS": "on",
+    "HTTP_HOST": "portal.odac.lan:8443", "HTTP_ORIGIN": "https://portal.odac.lan:8443",
+    "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(login_body)),
+}, check=True)
+assert "Max-Age=604800" in p_login.stdout, p_login.stdout
+assert "expires_in" not in p_login.stdout, p_login.stdout
+
+l_fas = subprocess.run([landing_bin], text=True, capture_output=True, env={**base_env, "QUERY_STRING": "fas=abc"}, check=True)
+assert l_fas.stdout.startswith("Status: 200 OK"), l_fas.stdout
+
+l_direct = subprocess.run([landing_bin], text=True, capture_output=True, env={**base_env, "QUERY_STRING": ""}, check=True)
+assert l_direct.stdout.startswith("Status: 403 Forbidden"), l_direct.stdout
+
+srv.close()
+print("ok - login Max-Age cookie and landing admitted CNA/403 lock behavior")
+PY
+
 out=$(printf '{"ids":[3]}' | "$BUILD/odacctl" --socket "$SOCK" approve)
 last=$(tail -n 1 "$LOG")
 contains "odacctl uses admin scope" "$last" '"scope":"admin"'

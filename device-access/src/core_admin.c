@@ -181,7 +181,7 @@ struct json_object *core_restore(struct odac *c,struct json_object *p)
  }
  if(!valid) { json_object_put(o); return core_error("RESTORE_INVALID","Invalid backup records"); }
  if(db_exec(c,"BEGIN IMMEDIATE")) { json_object_put(o); return core_error("DATABASE","Cannot begin restore"); }
- valid=!db_exec(c,"DELETE FROM registration_requests; DELETE FROM device_bindings; DELETE FROM device_policies; DELETE FROM devices; DELETE FROM users; DELETE FROM settings; DELETE FROM audit_logs;");
+ valid=!db_exec(c,"DELETE FROM sessions; DELETE FROM registration_requests; DELETE FROM device_bindings; DELETE FROM device_policies; DELETE FROM devices; DELETE FROM users; DELETE FROM settings; DELETE FROM audit_logs;");
  for(int i=0;valid && i<4;i++) if(import_rows(c,arrays[i],i)) valid=0;
  sqlite3_stmt *s=valid?db_prepare(c,"INSERT INTO settings(id,value) VALUES(1,?)"):NULL;
  if(s) { sqlite3_bind_text(s,1,json_object_to_json_string_ext(settings,JSON_C_TO_STRING_PLAIN),-1,SQLITE_TRANSIENT); valid=sqlite3_step(s)==SQLITE_DONE; } else valid=0;

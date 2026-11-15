@@ -72,11 +72,22 @@ struct json_object *account_login(struct odac *c,struct json_object *p,const cha
  struct json_object *result=session_create(c,id,max,expires,mac);
  if(!core_bool(result,"ok")) return result;
  int saved=1;
- s=db_prepare(c,"INSERT OR IGNORE INTO device_bindings(mac,user_id) VALUES(?,?)");
- if(s) { sqlite3_bind_text(s,1,mac,-1,SQLITE_TRANSIENT); sqlite3_bind_int(s,2,id); saved=sqlite3_step(s)==SQLITE_DONE; } else saved=0; sqlite3_finalize(s);
- s=db_prepare(c,"UPDATE users SET last_login=? WHERE id=?");
- if(s) { sqlite3_bind_int64(s,1,RT(c)->now); sqlite3_bind_int(s,2,id); if(sqlite3_step(s)!=SQLITE_DONE) saved=0; } else saved=0; sqlite3_finalize(s);
- if(!saved) { session_revoke_user(c,id); core_close_gate(c); json_object_put(result); return core_error("DATABASE","Login could not be recorded"); }
+ s=db_prepare(c,"DELETE FROM device_bindings WHERE user_id=? AND mac!=? AND mac NOT IN (SELECT mac FROM device_bindings WHERE user_id=? AND mac!=? ORDER BY created_at DESC,rowid DESC LIMIT ?)");
+ if(s) {
+  sqlite3_bind_int(s,1,id); sqlite3_bind_text(s,2,mac,-1,SQLITE_TRANSIENT);
+  sqlite3_bind_int(s,3,id); sqlite3_bind_text(s,4,mac,-1,SQLITE_TRANSIENT);
+  sqlite3_bind_int(s,5,max>1?max-1:0);
+  if(sqlite3_step(s)!=SQLITE_DONE) saved=0;
+ } else saved=0; sqlite3_finalize(s);
+ if(saved) {
+  s=db_prepare(c,"INSERT INTO device_bindings(mac,user_id,created_at) VALUES(?,?,?) ON CONFLICT(mac,user_id) DO UPDATE SET created_at=excluded.created_at");
+  if(s) { sqlite3_bind_text(s,1,mac,-1,SQLITE_TRANSIENT); sqlite3_bind_int(s,2,id); sqlite3_bind_int64(s,3,RT(c)->now); if(sqlite3_step(s)!=SQLITE_DONE) saved=0; } else saved=0; sqlite3_finalize(s);
+ }
+ if(saved) {
+  s=db_prepare(c,"UPDATE users SET last_login=? WHERE id=?");
+  if(s) { sqlite3_bind_int64(s,1,RT(c)->now); sqlite3_bind_int(s,2,id); if(sqlite3_step(s)!=SQLITE_DONE) saved=0; } else saved=0; sqlite3_finalize(s);
+ }
+ if(!saved) { session_revoke_mac(c,mac); core_close_gate(c); json_object_put(result); return core_error("DATABASE","Login could not be recorded"); }
  db_audit(c,name,"login",mac,name); return result;
 }
 static struct json_object *approval(struct odac *c,const char *method,struct json_object *p)
@@ -109,11 +120,20 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  if(!strcmp(method,"approve") || !strcmp(method,"reject")) return approval(c,method,p);
  int id=(int)core_ll(p,"id"); const char *action=core_str(p,"action");
  if(!core_number(p,"id",1,2147483647,0)) return core_error("INVALID_INPUT","Invalid account ID");
- sqlite3_stmt *s=db_prepare(c,"SELECT status FROM users WHERE id=?"); char status[16]={0};
- if(s) { sqlite3_bind_int(s,1,id); if(sqlite3_step(s)==SQLITE_ROW) snprintf(status,sizeof(status),"%s",sqlite3_column_text(s,0)); } sqlite3_finalize(s);
+ sqlite3_stmt *s=db_prepare(c,"SELECT status,is_admin,max_devices FROM users WHERE id=?");
+ char status[16]={0}; int old_admin=0, old_max=RT(c)->default_devices;
+ if(s) {
+  sqlite3_bind_int(s,1,id);
+  if(sqlite3_step(s)==SQLITE_ROW) {
+   snprintf(status,sizeof(status),"%s",sqlite3_column_text(s,0));
+   old_admin=sqlite3_column_int(s,1)==1;
+   old_max=sqlite3_column_int(s,2);
+  }
+ } sqlite3_finalize(s);
  if(!status[0]) return core_error("NOT_FOUND","Account not found");
  const char *next=NULL,*sql=NULL; char hash[256]={0};
- int has_admin=0,admin_val=0;
+ int has_admin=0,admin_val=0,has_exp=0,has_max=0,next_max=old_max;
+ struct json_object *exp_v=NULL,*max_v=NULL; time_t new_exp=0;
  if(!strcmp(action,"ban")) next="BANNED";
  else if(!strcmp(action,"unban") && !strcmp(status,"BANNED")) next="ACTIVE";
  else if(!strcmp(action,"disable")) next="DISABLED";
@@ -123,6 +143,10 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  else if(!strcmp(action,"reset_password")) { if(account_hash(core_str(p,"password"),hash)) return core_error("INVALID_INPUT","Password must contain 6-128 characters"); sql="UPDATE users SET password_hash=? WHERE id=?"; }
  else if(!strcmp(action,"update")) {
   if((core_has(p,"expires_at") && !core_number(p,"expires_at",0,ODAC_TIME_MAX,1)) || (core_has(p,"max_devices") && !core_number(p,"max_devices",1,ODAC_SESSIONS,1)) || (core_has(p,"upload_kbps") && !core_number(p,"upload_kbps",0,ODAC_RATE_MAX,1)) || (core_has(p,"download_kbps") && !core_number(p,"download_kbps",0,ODAC_RATE_MAX,1))) return core_error("INVALID_INPUT","Invalid account policy");
+  has_exp=core_has(p,"expires_at"); exp_v=has_exp?json_object_object_get(p,"expires_at"):NULL;
+  if(exp_v) new_exp=(time_t)json_object_get_int64(exp_v);
+  has_max=core_has(p,"max_devices"); max_v=has_max?json_object_object_get(p,"max_devices"):NULL;
+  if(has_max) next_max=max_v?(int)json_object_get_int64(max_v):RT(c)->default_devices;
   has_admin=core_has(p,"is_admin");
   if(has_admin) {
    struct json_object *av=json_object_object_get(p,"is_admin");
@@ -139,8 +163,13 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  }
  if(next) sql="UPDATE users SET status=? WHERE id=?";
  if(!sql) return core_error("INVALID_STATE","Unsupported account action or transition");
- /* Revoke before acknowledging any policy mutation. Failure closes WAN gate. */
- if(session_revoke_user(c,id)) return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ int revoke_all=strcmp(action,"update") || strcmp(status,"ACTIVE") || (has_exp && exp_v && new_exp<=RT(c)->now) || (old_admin && has_admin && !admin_val);
+ /* Revoke or evict excess before acknowledging any policy mutation. Failure closes WAN gate. */
+ if(revoke_all) {
+  if(session_revoke_user(c,id)) return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ } else if(session_reconcile(c,id,next_max)) {
+  return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ }
  int rc=SQLITE_DONE;
  if(*sql) {
   s=db_prepare(c,sql); if(!s) return core_error("DATABASE","Storage unavailable");
@@ -160,6 +189,25 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  }
  memset(hash,0,sizeof(hash));
  if(rc!=SQLITE_DONE) return core_error("DATABASE","Account change could not be saved");
+ if(!strcmp(action,"update") && !revoke_all) {
+  if(has_max) {
+   sqlite3_stmt *b=db_prepare(c,"DELETE FROM device_bindings WHERE user_id=? AND mac NOT IN (SELECT mac FROM device_bindings WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?)");
+   if(b) { sqlite3_bind_int(b,1,id); sqlite3_bind_int(b,2,id); sqlite3_bind_int(b,3,next_max); if(sqlite3_step(b)!=SQLITE_DONE) core_close_gate(c); }
+   sqlite3_finalize(b);
+  }
+  for(int i=0;i<ODAC_SESSIONS;i++) {
+   struct core_session *cur=&RT(c)->sessions[i];
+   if(!cur->mac[0] || cur->user_id!=id) continue;
+   if(has_admin) cur->is_admin=admin_val;
+   if(has_exp && exp_v && new_exp<cur->expires) {
+    cur->expires=new_exp;
+    sqlite3_stmt *sq=db_prepare(c,"UPDATE sessions SET expires_at=? WHERE token=?");
+    if(sq) { sqlite3_bind_int64(sq,1,cur->expires); sqlite3_bind_text(sq,2,cur->token,-1,SQLITE_TRANSIENT); sqlite3_step(sq); }
+    sqlite3_finalize(sq);
+   }
+   session_apply(c,cur);
+  }
+ }
  char target[32]; snprintf(target,sizeof(target),"user:%d",id); db_audit(c,"admin",action,target,"");
  return core_ok(json_object_new_object());
 }

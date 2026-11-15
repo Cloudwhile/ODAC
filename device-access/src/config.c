@@ -15,7 +15,7 @@ struct integer_field { const char *name; size_t offset; int minimum, maximum, in
 static const struct integer_field integers[] = {
     NUMBER(enabled, 0, 1, 0), NUMBER(portal_port, 1024, 65535, 2080),
     NUMBER(portal_https_port, 1024, 65535, 8443),
-    NUMBER(session_seconds, 60, 604800, 3600), NUMBER(max_users, 1, 2000, 200),
+    NUMBER(session_seconds, 60, 604800, 604800), NUMBER(max_users, 1, 2000, 200),
     NUMBER(max_devices, 1, 5000, 500), NUMBER(max_sessions, 1, 256, 64),
     NUMBER(upload_kbps, 0, 1000000, 10000), NUMBER(download_kbps, 0, 1000000, 30000),
     NUMBER(wan_interval, 5, 30, 15), NUMBER(max_audit, 10, 10000, 500),

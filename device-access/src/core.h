@@ -5,6 +5,7 @@
 #endif
 #include "odac.h"
 #include <stddef.h>
+#include <stdint.h>
 
 /* Core-private limits. All RAM state is fixed-size. */
 #define ODAC_SESSIONS 256
@@ -17,6 +18,7 @@
 #define ODAC_REFRESH_SECONDS 30 /* platform guard leases last 90 s */
 #define ODAC_LIVE_SECONDS 10
 #define ODAC_CLEANUP_SECONDS 3600
+#define ODAC_SESSION_SYNC_SECONDS 60
 #define ODAC_RETENTION_SECONDS (30LL * 86400)
 #define ODAC_OFFLINE_EXPIRE_SECONDS (24LL * 3600)
 #define ODAC_MAX_ADMINS 2
@@ -56,7 +58,7 @@ extern long long odac_test_clock;
 enum { POLICY_NONE = 0, POLICY_WHITELIST = 1, POLICY_BLACKLIST = 2, POLICY_EXPIRED = 3 };
 enum { ENFORCE_REVOKE_FAILED = -2, ENFORCE_AUTH_FAILED = -1, ENFORCE_IDLE = 0, ENFORCE_GRANTED = 1 };
 
-struct core_session { char token[65], mac[18]; int user_id, authorized, is_admin; time_t expires; };
+struct core_session { char token[65], mac[18]; int user_id, authorized, is_admin; time_t created_at, last_seen, synced_at, expires; uint64_t seq; };
 struct core_peer { char ip[16], csrf[65]; time_t seen, csrf_expires, window, auth_window; unsigned hits, auth_hits; };
 struct core_runtime {
  struct core_session sessions[ODAC_SESSIONS];
@@ -66,6 +68,7 @@ struct core_runtime {
  struct odac_config base;          /* configuration file values before DB overrides */
  struct json_object *wan, *live;
  time_t now, last_tick, last_wan, last_wan_log, last_refresh, last_cleanup, live_at, auth_window;
+ uint64_t next_seq;
  int online, overflow, auth_hits, default_devices;
  /* Portal switch: 1 = clients authenticate as usual, 0 = the administrator
   * opened the controlled network and every device except blacklisted ones is
@@ -149,6 +152,11 @@ void session_drop(struct core_session *s);
 int session_count(struct odac *c, int user);
 int session_valid(struct odac *c, struct core_session *s);
 int session_apply(struct odac *c, struct core_session *s);
+void session_touch(struct odac *c, struct core_session *s);
+int session_restore(struct odac *c);
+void session_flush(struct odac *c);
+int session_suspend_all(struct odac *c);
+int session_revoke_mac(struct odac *c, const char *mac);
 int session_revoke_user(struct odac *c, int user);
 int session_revoke_all(struct odac *c);
 int session_reconcile(struct odac *c, int user, int maximum);

@@ -173,7 +173,7 @@ int policy_enforce(struct odac *c,const char *mac)
  time_t expiry=0; int kind=policy_kind(c,mac,&expiry);
  struct core_session *s=session_by_mac(c,mac);
  if(kind<0) { core_close_gate(c); core_deauth(c,mac,1); return ENFORCE_AUTH_FAILED; }
- if(kind==POLICY_BLACKLIST || kind==POLICY_EXPIRED) return core_deauth(c,mac,1)<0?ENFORCE_REVOKE_FAILED:ENFORCE_IDLE;
+ if(kind==POLICY_BLACKLIST || kind==POLICY_EXPIRED) return session_revoke_mac(c,mac)<0?ENFORCE_REVOKE_FAILED:ENFORCE_IDLE;
  /* With the portal disabled the controlled network is open: every device
   * that is not blacklisted is admitted without an account session. */
  if(!RT(c)->portal_enabled) {
@@ -274,7 +274,7 @@ struct json_object *policy_devices(struct odac *c,struct json_object *p)
   char mac[18]; if(!core_mac_normalize(core_str(item,"mac"),mac) && policy_record_live(c,mac,item,1)) return core_error("CAPACITY","Device record capacity reached");
  }
  policy_prune_offline(c);
- sqlite3_stmt *s=db_prepare(c,"SELECT d.mac,d.alias,d.first_seen,d.hostname,d.ipv4,d.ipv6,d.access_type,d.ssid,d.interface,d.last_seen,d.upload_bytes,d.download_bytes,COALESCE(p.policy,'NONE') AS policy,p.expires_at,p.upload_kbps,p.download_kbps,(SELECT u.username FROM device_bindings b JOIN users u ON u.id=b.user_id WHERE b.mac=d.mac LIMIT 1) AS username FROM devices d LEFT JOIN device_policies p ON p.mac=d.mac ORDER BY COALESCE(d.last_seen,d.first_seen) DESC,d.mac LIMIT ? OFFSET ?");
+ sqlite3_stmt *s=db_prepare(c,"SELECT d.mac,d.alias,d.first_seen,d.hostname,d.ipv4,d.ipv6,d.access_type,d.ssid,d.interface,d.last_seen,d.upload_bytes,d.download_bytes,COALESCE(p.policy,'NONE') AS policy,p.expires_at,p.upload_kbps,p.download_kbps,(SELECT u.username FROM device_bindings b JOIN users u ON u.id=b.user_id WHERE b.mac=d.mac ORDER BY b.created_at DESC,b.rowid DESC LIMIT 1) AS username FROM devices d LEFT JOIN device_policies p ON p.mac=d.mac ORDER BY COALESCE(d.last_seen,d.first_seen) DESC,d.mac LIMIT ? OFFSET ?");
  if(s) { sqlite3_bind_int(s,1,limit); sqlite3_bind_int(s,2,offset); }
  struct json_object *a=db_collect(s);
  if(!a) return core_error("DATABASE","Device query failed");
@@ -308,9 +308,13 @@ struct json_object *policy_update(struct odac *c,struct json_object *p)
  if(core_has(p,"policy") && strcmp(kind,"NONE") && strcmp(kind,"WHITELIST") && strcmp(kind,"BLACKLIST")) return core_error("INVALID_INPUT","Invalid device policy");
  if((core_has(p,"alias") && (!json_object_is_type(json_object_object_get(p,"alias"),json_type_string) || !core_text(core_str(p,"alias"),128))) || (core_has(p,"expires_at") && !core_number(p,"expires_at",0,ODAC_TIME_MAX,1)) || (core_has(p,"upload_kbps") && !core_number(p,"upload_kbps",0,ODAC_RATE_MAX,1)) || (core_has(p,"download_kbps") && !core_number(p,"download_kbps",0,ODAC_RATE_MAX,1))) return core_error("INVALID_INPUT","Invalid device settings");
  if(policy_record(c,mac)) return core_error("CAPACITY","Device record capacity reached");
- struct core_session *active=session_by_mac(c,mac);
- if(active) session_drop(active);
- if(core_deauth(c,mac,1)) return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ struct json_object *exp_v=NULL; int has_exp=json_object_object_get_ex(p,"expires_at",&exp_v);
+ int expired_now=has_exp && exp_v && json_object_get_int64(exp_v)<=RT(c)->now;
+ if((core_has(p,"policy") && !strcmp(kind,"BLACKLIST")) || expired_now) {
+  if(session_revoke_mac(c,mac)) return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ } else if(core_deauth(c,mac,1)) {
+  return core_error("ENFORCEMENT_FAILED","Revocation failed; forwarding is closed");
+ }
  if(db_exec(c,"BEGIN IMMEDIATE")) return core_error("DATABASE","Storage unavailable");
  sqlite3_stmt *s=db_prepare(c,"INSERT OR IGNORE INTO device_policies(mac) VALUES(?)"); int rc=SQLITE_ERROR;
  if(s) { sqlite3_bind_text(s,1,mac,-1,SQLITE_TRANSIENT); rc=sqlite3_step(s); } sqlite3_finalize(s);
@@ -338,6 +342,5 @@ struct json_object *policy_update(struct odac *c,struct json_object *p)
 struct json_object *policy_disconnect(struct odac *c,struct json_object *p)
 {
  char mac[18]; if(core_mac_normalize(core_str(p,"mac"),mac)) return core_error("INVALID_INPUT","Invalid MAC address");
- struct core_session *s=session_by_mac(c,mac); if(s) session_drop(s);
- return core_enforced(core_deauth(c,mac,1),json_object_new_object());
+ return core_enforced(session_revoke_mac(c,mac),json_object_new_object());
 }

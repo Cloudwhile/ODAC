@@ -35,8 +35,13 @@ struct json_object *odac_platform_wan(struct odac *c,time_t now)
 }
 struct json_object *odac_platform_client(struct odac *c,const char *ip)
 {
- (void)c; if(strcmp(ip,"192.0.2.10") && strcmp(ip,"192.0.2.11")) return NULL;
- struct json_object *o=json_object_new_object(); core_addstr(o,"mac",!strcmp(ip,"192.0.2.10")?"02:00:00:00:00:10":"02:00:00:00:00:11"); return o;
+ (void)c;
+ const char *mac=NULL;
+ if(!strcmp(ip,"192.0.2.10")) mac="02:00:00:00:00:10";
+ else if(!strcmp(ip,"192.0.2.11")) mac="02:00:00:00:00:11";
+ else if(!strcmp(ip,"192.0.2.12")) mac="02:00:00:00:00:12";
+ else return NULL;
+ struct json_object *o=json_object_new_object(); core_addstr(o,"mac",mac); return o;
 }
 int odac_platform_hostname(struct odac *c,const char *mac,const char *ip,char *out,size_t capacity)
 { (void)c; (void)mac; (void)ip; if(out && capacity) out[0]=0; return -1; }
@@ -63,12 +68,16 @@ struct json_object *odac_platform_devices(struct odac *c)
  }
  json_object_array_add(a,d); return a;
 }
-static struct json_object *call(struct odac *c,const char *scope,const char *method,const char *params,const char *token)
+static struct json_object *call_peer(struct odac *c,const char *peer,const char *scope,const char *method,const char *params,const char *token)
 {
- struct json_object *r=json_object_new_object(); core_addstr(r,"scope",scope); core_addstr(r,"method",method); core_addstr(r,"peer","192.0.2.10");
+ struct json_object *r=json_object_new_object(); core_addstr(r,"scope",scope); core_addstr(r,"method",method); core_addstr(r,"peer",peer);
  json_object_object_add(r,"https",json_object_new_boolean(1)); core_addstr(r,"token",token);
  json_object_object_add(r,"params",core_parse(params,strlen(params),16));
  struct json_object *reply=odac_dispatch(c,r); json_object_put(r); return reply;
+}
+static struct json_object *call(struct odac *c,const char *scope,const char *method,const char *params,const char *token)
+{
+ return call_peer(c,"192.0.2.10",scope,method,params,token);
 }
 static void check(int condition,const char *name)
 {
@@ -84,6 +93,8 @@ static void portal_switch(void);
 static void offline_device_persistence(void);
 static void whitelist_reconnect_and_isolation(void);
 static void admin_account_limit_and_grant(void);
+static void oldest_device_eviction(void);
+static void session_persistence_reverify_and_landing(void);
 static void upload(const char *text)
 {
  unlink(odac_test_restore); int fd=open(odac_test_restore,O_WRONLY|O_CREAT|O_EXCL,0600); assert(fd>=0);
@@ -194,6 +205,8 @@ int main(void)
  offline_device_persistence();
  whitelist_reconnect_and_isolation();
  admin_account_limit_and_grant();
+ oldest_device_eviction();
+ session_persistence_reverify_and_landing();
  printf("%d passed\n",passes); return 0;
 }
 /* The administrator can open the controlled network without touching the
@@ -303,7 +316,9 @@ static void schema_upgrade(void)
  assert(!sqlite3_prepare_v2(c.db,"SELECT count(*) FROM pragma_table_info('devices') WHERE name IN ('hostname','ipv4','ipv6','access_type','ssid','interface','last_seen','upload_bytes','download_bytes')",-1,&s,NULL));
  check(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==9,"devices gained cached metadata columns");
  sqlite3_finalize(s);
- check(db_scalar(&c,"PRAGMA user_version",0)==4,"schema upgrade advances user_version to 4");
+ check(db_scalar(&c,"PRAGMA user_version",0)==5,"schema upgrade advances user_version to 5");
+ check(db_scalar(&c,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sessions'",0)==1,"schema upgrade creates persistent sessions table");
+ check(db_scalar(&c,"SELECT count(*) FROM pragma_table_info('device_bindings') WHERE name='created_at'",0)==1,"device_bindings gained created_at column");
  odac_close(&c); unlink(path); assert(!rmdir(dir));
 }
 static struct json_object *find_dev(struct json_object *rep,const char *mac)
@@ -531,4 +546,112 @@ static void admin_account_limit_and_grant(void)
  r=call(&c,"admin","user_update","{\"id\":3,\"action\":\"update\",\"is_admin\":1}",NULL);
  check(core_bool(r,"ok"),"another account can be promoted after freeing one of the 2 admin slots"); json_object_put(r);
  odac_close(&c); unlink(c.config.database); assert(!rmdir(dir));
+}
+static void oldest_device_eviction(void)
+{
+ char dir[]="/tmp/odac-evict-XXXXXX"; assert(mkdtemp(dir)); struct odac c={0};
+ wan_state="ONLINE"; live_device=0; auth_fail_mac=NULL; deauth_failure=0; auths=0; admin_auths=0;
+ snprintf(c.config.database,sizeof(c.config.database),"%s/db",dir);
+ c.config.enabled=1; c.config.max_users=20; c.config.max_devices=30; c.config.max_sessions=10;
+ c.config.session_seconds=3600; c.config.max_audit=100; c.config.db_max_kib=2048; c.config.wan_interval=5;
+ assert(!odac_open(&c));
+ char hash[256]; assert(!account_hash("password10",hash));
+ sqlite3_stmt *s=db_prepare(&c,"INSERT INTO users(username,password_hash,status,created_at,max_devices) VALUES('evictu',?,'ACTIVE',?,2)");
+ sqlite3_bind_text(s,1,hash,-1,SQLITE_TRANSIENT); sqlite3_bind_int64(s,2,odac_test_clock);
+ assert(sqlite3_step(s)==SQLITE_DONE); sqlite3_finalize(s);
+ char c10[65],c11[65],c12[65],tok10[65],tok11[65],p[512]; struct json_object *r;
+ r=call_peer(&c,"192.0.2.10","portal","csrf","{}",NULL); snprintf(c10,sizeof(c10),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ r=call_peer(&c,"192.0.2.11","portal","csrf","{}",NULL); snprintf(c11,sizeof(c11),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ r=call_peer(&c,"192.0.2.12","portal","csrf","{}",NULL); snprintf(c12,sizeof(c12),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ odac_test_clock+=10;
+ snprintf(p,sizeof(p),"{\"username\":\"evictu\",\"password\":\"password10\",\"csrf\":\"%s\"}",c10);
+ r=call_peer(&c,"192.0.2.10","portal","login",p,NULL); assert(core_bool(r,"ok"));
+ snprintf(tok10,sizeof(tok10),"%s",core_str(data(r),"token")); json_object_put(r);
+ odac_test_clock+=10;
+ snprintf(p,sizeof(p),"{\"username\":\"evictu\",\"password\":\"password10\",\"csrf\":\"%s\"}",c11);
+ r=call_peer(&c,"192.0.2.11","portal","login",p,NULL); assert(core_bool(r,"ok"));
+ snprintf(tok11,sizeof(tok11),"%s",core_str(data(r),"token")); json_object_put(r);
+ odac_test_clock+=10;
+ snprintf(p,sizeof(p),"{\"username\":\"evictu\",\"password\":\"password10\",\"csrf\":\"%s\"}",c12);
+ r=call_peer(&c,"192.0.2.12","portal","login",p,NULL);
+ check(core_bool(r,"ok"),"logging in over max_devices evicts oldest device and admits new device");
+ json_object_put(r);
+ check(!session_by_mac(&c,"02:00:00:00:00:10") && !grant_has(&c,"02:00:00:00:00:10"),"earliest device session and grant are evicted");
+ check(session_by_mac(&c,"02:00:00:00:00:11") && session_by_mac(&c,"02:00:00:00:00:12"),"newer devices stay online after eviction");
+ check(db_scalar(&c,"SELECT count(*) FROM device_bindings WHERE user_id=1",0)==2,"evicted device binding is pruned cleanly");
+ check(db_scalar(&c,"SELECT count(*) FROM audit_logs WHERE action='evict' AND target='02:00:00:00:00:10'",0)==1,"eviction is recorded in audit logs");
+ r=call_peer(&c,"192.0.2.10","portal","status","{}",tok10);
+ check(!core_bool(data(r),"authenticated") && !core_bool(data(r),"reverify_required"),"evicted device token is invalidated");
+ json_object_put(r);
+ /* Lowering max_devices evicts oldest remaining (.11) while keeping newest (.12). */
+ r=call(&c,"admin","user_update","{\"id\":1,\"action\":\"update\",\"max_devices\":1}",NULL);
+ check(core_bool(r,"ok") && !session_by_mac(&c,"02:00:00:00:00:11") && session_by_mac(&c,"02:00:00:00:00:12"),
+  "lowering max_devices evicts oldest session and retains newest");
+ json_object_put(r);
+ /* Eviction fails closed if deauth fails. */
+ deauth_failure=1;
+ r=call_peer(&c,"192.0.2.10","portal","login",p,NULL);
+ r && (json_object_put(r), 0);
+ snprintf(p,sizeof(p),"{\"username\":\"evictu\",\"password\":\"password10\",\"csrf\":\"%s\"}",c10);
+ r=call_peer(&c,"192.0.2.10","portal","login",p,NULL);
+ check(!core_bool(r,"ok") && !strcmp(core_str(json_object_object_get(r,"error"),"code"),"ENFORCEMENT_PENDING") && !gate,
+  "failed oldest-device eviction fails closed and closes WAN gate");
+ json_object_put(r);
+ deauth_failure=0; odac_test_clock+=ODAC_TICK_SECONDS; odac_tick(&c,(time_t)odac_test_clock);
+ r=call_peer(&c,"192.0.2.11","portal","status","{}",tok11);
+ check(!core_bool(data(r),"authenticated"),"evicted second session stays invalid"); json_object_put(r);
+ odac_close(&c); unlink(c.config.database); assert(!rmdir(dir));
+}
+static void session_persistence_reverify_and_landing(void)
+{
+ char dir[]="/tmp/odac-pers-XXXXXX"; assert(mkdtemp(dir)); struct odac c={0};
+ wan_state="ONLINE"; live_device=0; auth_fail_mac=NULL; deauth_failure=0; auths=0; admin_auths=0;
+ snprintf(c.config.database,sizeof(c.config.database),"%s/db",dir);
+ c.config.enabled=1; c.config.max_users=20; c.config.max_devices=30; c.config.max_sessions=10;
+ c.config.session_seconds=3600; c.config.max_audit=100; c.config.db_max_kib=2048; c.config.wan_interval=5;
+ assert(!odac_open(&c));
+ char hash[256]; assert(!account_hash("password10",hash));
+ sqlite3_stmt *s=db_prepare(&c,"INSERT INTO users(username,password_hash,status,created_at,max_devices) VALUES('keepu',?,'ACTIVE',?,3)");
+ sqlite3_bind_text(s,1,hash,-1,SQLITE_TRANSIENT); sqlite3_bind_int64(s,2,odac_test_clock);
+ assert(sqlite3_step(s)==SQLITE_DONE); sqlite3_finalize(s);
+ char csrf[65],token[65],p[512]; struct json_object *r;
+ r=call(&c,"portal","csrf","{}",NULL); snprintf(csrf,sizeof(csrf),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ snprintf(p,sizeof(p),"{\"username\":\"keepu\",\"password\":\"password10\",\"csrf\":\"%s\"}",csrf);
+ r=call(&c,"portal","login",p,NULL);
+ check(core_bool(r,"ok") && core_ll(data(r),"expires_in")==3600,"login reports expires_in for cookie Max-Age");
+ snprintf(token,sizeof(token),"%s",core_str(data(r),"token")); json_object_put(r);
+ /* Benign user_update must NOT kick existing login session. */
+ auths=0; admin_auths=0;
+ r=call(&c,"admin","user_update","{\"id\":1,\"action\":\"update\",\"max_devices\":5,\"upload_kbps\":2000,\"is_admin\":1}",NULL);
+ check(core_bool(r,"ok") && session_find(&c,token,"02:00:00:00:00:10") && admin_auths==1,
+  "benign user_update preserves active session and upgrades live grants");
+ json_object_put(r);
+ /* Status without cookie marks reverify_required without exposing session auth. */
+ r=call(&c,"portal","status","{}",NULL);
+ check(!core_bool(data(r),"authenticated") && core_bool(data(r),"reverify_required") && core_bool(data(r),"granted"),
+  "revisiting portal without cookie flags reverify_required while staying unauthenticated");
+ json_object_put(r);
+ /* Sliding renewal extends expires_at on active status check. */
+ odac_test_clock+=120;
+ r=call(&c,"portal","status","{}",token);
+ long long slid=core_ll(json_object_object_get(data(r),"session"),"expires_at");
+ check(core_bool(data(r),"authenticated") && core_bool(data(r),"reverify_required") && slid==odac_test_clock+3600,
+  "active session status check slides expiry forward");
+ json_object_put(r);
+ /* Simulate daemon/router restart: session restores cleanly and landing admits immediately. */
+ odac_close(&c); auths=0; admin_auths=0;
+ assert(!odac_open(&c));
+ check(session_find(&c,token,"02:00:00:00:00:10")!=NULL,"active session survives daemon restart");
+ r=call(&c,"portal","landing","{}",NULL);
+ check(core_bool(r,"ok") && core_bool(data(r),"admitted") && core_bool(data(r),"has_session") && grant_has(&c,"02:00:00:00:00:10"),
+  "portal landing seamlessly re-admits restored device session");
+ json_object_put(r);
+ /* Inactivity past session_seconds expires persistent session. */
+ auth_fail_mac="02:00:00:00:00:10";
+ odac_test_clock+=3610; odac_tick(&c,(time_t)odac_test_clock);
+ r=call(&c,"portal","status","{}",token);
+ check(!core_bool(data(r),"authenticated") && !core_bool(data(r),"reverify_required"),
+  "expired persistent session is purged cleanly");
+ json_object_put(r);
+ auth_fail_mac=NULL; odac_close(&c); unlink(c.config.database); assert(!rmdir(dir));
 }

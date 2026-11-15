@@ -166,7 +166,7 @@ int odac_open(struct odac *c)
  RT(c)->portal_enabled = 1;
  snprintf(RT(c)->wan_state, sizeof(RT(c)->wan_state), "UNKNOWN");
  /* The dummy hash makes unknown-user logins cost one real Argon2id verification. */
- if (db_init(c) || core_settings_load(c) || account_hash("odac-timing-equalizer", RT(c)->dummy_hash)) {
+ if (db_init(c) || core_settings_load(c) || account_hash("odac-timing-equalizer", RT(c)->dummy_hash) || session_restore(c)) {
   odac_close(c);
   return -1;
  }
@@ -178,7 +178,7 @@ void odac_close(struct odac *c)
 {
  if (!c) return;
  if (c->runtime) {
-  session_revoke_all(c);
+  session_suspend_all(c);
   core_close_gate(c);
   json_object_put(RT(c)->wan);
   json_object_put(RT(c)->live);

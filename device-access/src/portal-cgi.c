@@ -92,8 +92,49 @@ static struct json_object *read_body(void)
     return body;
 }
 
+static int has_fas(const char *query)
+{
+    return query && (!strncmp(query, "fas=", 4) || strstr(query, "&fas=") != NULL);
+}
+
 static void landing(const struct odac_config *config)
 {
+    const char *peer = environment("REMOTE_ADDR");
+    struct in_addr address;
+    if (inet_pton(AF_INET, peer, &address) == 1) {
+        struct json_object *request = json_object_new_object();
+        json_object_object_add(request, "scope", json_object_new_string("portal"));
+        json_object_object_add(request, "method", json_object_new_string("landing"));
+        json_object_object_add(request, "peer", json_object_new_string(peer));
+        json_object_object_add(request, "https", json_object_new_boolean(0));
+        json_object_object_add(request, "params", json_object_new_object());
+        struct json_object *reply = odac_exchange(config->socket_path, request);
+        json_object_put(request);
+        if (reply) {
+            struct json_object *ok = NULL, *data = NULL, *adm = NULL, *hs = NULL;
+            int admitted = json_object_object_get_ex(reply, "ok", &ok) && json_object_get_boolean(ok) &&
+                           json_object_object_get_ex(reply, "data", &data) &&
+                           json_object_object_get_ex(data, "admitted", &adm) && json_object_get_boolean(adm);
+            int has_session = admitted && json_object_object_get_ex(data, "has_session", &hs) && json_object_get_boolean(hs);
+            json_object_put(reply);
+            if (admitted) {
+                if (has_fas(environment("QUERY_STRING"))) {
+                    printf("Status: 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+                           "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>网络已连接</title></head>"
+                           "<body><p>设备已通过无感认证并接入网络。</p></body></html>\n");
+                    return;
+                }
+                if (has_session) {
+                    printf("Status: 403 Forbidden\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+                           "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>禁止直接访问门户</title></head>"
+                           "<body><p>当前设备已完成登录，非重新验证不得再次访问门户页。</p>"
+                           "<p>如需切换账号或退出登录，请访问安全门户重新验证：https://%s:%d/</p></body></html>\n",
+                           config->portal_hostname, config->portal_https_port);
+                    return;
+                }
+            }
+        }
+    }
     printf("Status: 302 Found\r\nLocation: https://%s:%d/\r\nCache-Control: no-store\r\n"
            "Content-Type: text/plain; charset=utf-8\r\n\r\n请通过安全门户继续登录：https://%s:%d/\n",
            config->portal_hostname, config->portal_https_port,
@@ -122,10 +163,18 @@ static char *session_cookie(struct json_object *reply, const char *action, int *
     if (!strcmp(action, "logout")) return expired;
     if (strcmp(action, "login") || !json_object_object_get_ex(reply, "data", &data) ||
         !json_object_object_get_ex(data, "token", &token)) return NULL;
+    struct json_object *exp_in = NULL;
+    long long max_age = (json_object_object_get_ex(data, "expires_in", &exp_in) && exp_in)
+                        ? json_object_get_int64(exp_in) : 0;
     char *cookie = NULL;
-    if (asprintf(&cookie, COOKIE_NAME "=%s; Path=/; Secure; HttpOnly; SameSite=Strict",
-                 json_object_get_string(token)) < 0) return NULL;
+    int rc = max_age > 0
+             ? asprintf(&cookie, COOKIE_NAME "=%s; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=%lld",
+                        json_object_get_string(token), max_age)
+             : asprintf(&cookie, COOKIE_NAME "=%s; Path=/; Secure; HttpOnly; SameSite=Strict",
+                        json_object_get_string(token));
+    if (rc < 0) return NULL;
     json_object_object_del(data, "token");
+    json_object_object_del(data, "expires_in");
     *owned = 1;
     return cookie;
 }

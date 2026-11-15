@@ -86,8 +86,12 @@
   }
 
   var TEXT = { portal_title: 't-title', portal_subtitle: 't-subtitle', portal_register_hint: 't-register-hint', portal_footer: 't-footer' };
-  var builtin = {};
-  Object.keys(TEXT).forEach(function (k) { builtin[k] = $(TEXT[k]).textContent; });
+  var DEFAULT_TEXT = {
+    portal_title: '网络接入认证',
+    portal_subtitle: '登录账号后即可访问互联网',
+    portal_register_hint: '每个设备只能注册一个账号，请牢记用户名和密码。',
+    portal_footer: '本网络仅供授权用户使用。如遇到连接问题，请联系网络管理员。'
+  };
 
   /**
    * 安全读取localStorage，忽略权限错误
@@ -108,46 +112,106 @@
     try { localStorage.setItem(key, value); } catch (e) {}
   }
 
-  function texts(t) {
+  /**
+   * 更新门户动态文案及页面标题，未配置字段回退默认文案
+   * @param {object} [t] - 服务端返回的 text 对象
+   * @param {boolean} [locked] - 当前是否处于登录后重验证锁定状态
+   */
+  function texts(t, locked) {
     Object.keys(TEXT).forEach(function (k) {
       var v = t && typeof t[k] === 'string' ? t[k].trim() : '';
-      $(TEXT[k]).textContent = v || builtin[k];
+      $(TEXT[k]).textContent = v || DEFAULT_TEXT[k];
     });
-    document.title = $('t-title').textContent;
+    var title = $('t-title').textContent;
+    document.title = locked ? ('需要重新验证 — ' + title) : title;
   }
 
   function fmt(ts) { if (ts == null || ts === '') return ''; var d = new Date(ts * 1000); return isNaN(d) ? '' : d.toLocaleString('zh-CN', { hour12: false }); }
   function secure() { return location.protocol === 'https:'; }
 
+  /* Memory-only gate flag: true only immediately after an interactive login or
+   * password re-verification in this document view. Reloads/revisits start false. */
+  var unlockedInView = false;
   var authed = false;
+
+  function readyView() {
+    $('loading-card').hidden = true;
+    document.documentElement.setAttribute('data-portal-state', 'ready');
+  }
+
   function render(d) {
     csrf = d.csrf || null;
-    texts(d.text);
     var dev = d.device || null, s = d.session || null;
     var open = d.portal_enabled === false;
-    if (dev) set($('st-dev'), [dev.ip || dev.ipv4, dev.mac].filter(Boolean).join(' · ') + (dev.policy === 'WHITELIST' ? '（免登录）' : dev.policy === 'BLACKLIST' ? '（已禁止）' : ''));
-    else set($('st-dev'), '未识别');
+    var blocked = !!(dev && dev.policy === 'BLACKLIST');
+    var whitelisted = !!(dev && dev.policy === 'WHITELIST');
     authed = !!(s && (s.active || s.username));
     var isAdmin = !!(s && s.is_admin);
-    var whitelisted = !!(dev && dev.policy === 'WHITELIST');
+    var reverify = !!d.reverify_required;
+    var locked = !open && !blocked && (reverify || authed) && !unlockedInView;
+
+    texts(d.text, locked);
+
+    if (dev) set($('st-dev'), [dev.ip || dev.ipv4, dev.mac].filter(Boolean).join(' · ') + (dev.policy === 'WHITELIST' ? '（免登录）' : dev.policy === 'BLACKLIST' ? '（已禁止）' : ''));
+    else set($('st-dev'), '未识别');
+
+    if (locked) {
+      $('auth-card').hidden = true;
+      $('done-card').hidden = true;
+      $('state-card').hidden = true;
+      $('logout').hidden = true;
+      $('reverify-card').hidden = false;
+      banner(!secure() ? '当前连接未加密，重新验证仅能在 HTTPS 门户页面进行。' : null, 'warn');
+      readyView();
+      return;
+    }
+
+    $('reverify-card').hidden = true;
+    $('state-card').hidden = false;
+
     if (authed) set($('st-sess'), '已登录 ' + (s.username || '') + (isAdmin ? '（管理员）' : '') + (s.expires_at ? '，有效至 ' + fmt(s.expires_at) : ''), 'ok');
     else if (whitelisted) set($('st-sess'), '免登录已放行', 'ok');
     else set($('st-sess'), open ? '无需登录' : '未登录', open ? 'ok' : 'muted');
+
     $('logout').hidden = !authed;
     if (open) { $('auth-card').hidden = true; $('done-card').hidden = true; }
     else if (authed || whitelisted) { $('auth-card').hidden = true; $('done-card').hidden = true; }
     else if ($('done-card').hidden) $('auth-card').hidden = false;
 
     if (!secure()) banner('当前连接未加密，登录和注册仅能在 HTTPS 门户页面进行。', 'warn');
-    else if (dev && dev.policy === 'BLACKLIST') banner('本设备已被管理员禁止接入。', 'bad');
+    else if (blocked) banner('本设备已被管理员禁止接入。', 'bad');
     else if (open) banner('当前网络未启用认证，无需登录即可访问。', 'ok');
     else if (authed) banner(isAdmin ? '已登录（管理员账号），可访问互联网及路由器管理后台 / SSH。' : '已登录，可以访问互联网。', 'ok');
     else if (whitelisted) banner('本设备已获准免登录接入。', 'ok');
     else banner(null);
+
+    readyView();
+  }
+
+  function handleStatusError(e) {
+    csrf = null;
+    texts({}, false);
+    $('state-card').hidden = false;
+    banner(msg(e), 'bad');
+    readyView();
   }
 
   function refresh() {
-    return req('status').then(render, function (e) { csrf = null; banner(msg(e), 'bad'); });
+    return req('status').then(render, handleStatusError);
+  }
+
+  /**
+   * 消费预加载状态结果，避免首屏重复请求与模板文案闪烁
+   * @returns {Promise}
+   */
+  function bootStatus() {
+    var pre = window.__odacInitialStatus;
+    var preP = window.__odacPreStatus;
+    window.__odacInitialStatus = null;
+    window.__odacPreStatus = null;
+    if (pre) return pre.ok ? Promise.resolve(render(pre.data)) : Promise.resolve(handleStatusError(pre.error));
+    if (preP) return preP.then(function (res) { if (res.ok) render(res.data); else handleStatusError(res.error); });
+    return refresh();
   }
 
   function busy(form, on) { var b = form.querySelector('button[type=submit]'); b.disabled = on; b.setAttribute('aria-busy', on ? 'true' : 'false'); }
@@ -173,15 +237,19 @@
 
   function val(f, n) { return f.elements[n].value; }
 
-  $('p-login').addEventListener('submit', function (ev) {
+  function handleLoginSubmit(ev) {
     ev.preventDefault(); var f = ev.target;
     var u = val(f, 'username').trim(), p = val(f, 'password');
     if (!u || !p) return ferr(f, '请输入用户名和密码');
     submit(f, 'login', { username: u, password: p }, function () {
+      unlockedInView = true;
       f.elements.password.value = '';
       return refresh();
     });
-  });
+  }
+
+  $('p-login').addEventListener('submit', handleLoginSubmit);
+  $('reverify-form').addEventListener('submit', handleLoginSubmit);
 
   $('p-reg').addEventListener('submit', function (ev) {
     ev.preventDefault(); var f = ev.target;
@@ -203,7 +271,7 @@
   $('logout').addEventListener('click', function () {
     var b = this; b.disabled = true;
     needCsrf().then(function () { return req('logout', { csrf: csrf }); })
-      .then(function () { banner('已退出登录。', 'ok'); }, function (e) { banner('退出失败：' + msg(e), 'bad'); })
+      .then(function () { unlockedInView = false; banner('已退出登录。', 'ok'); }, function (e) { banner('退出失败：' + msg(e), 'bad'); })
       .then(refresh).then(function () { b.disabled = false; });
   });
 
@@ -242,5 +310,5 @@
     setLocalStorage('odac-theme', cur);
   });
 
-  refresh();
+  bootStatus();
 })();

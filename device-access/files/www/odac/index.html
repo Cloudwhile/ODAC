@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-portal-state="loading">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -11,6 +11,7 @@
     <meta name="referrer" content="no-referrer" />
     <title>网络接入认证</title>
     <link rel="stylesheet" href="portal.css" />
+    <script type="module" blocking="render" src="portal-pre.js"></script>
   </head>
   <body>
     <main class="shell">
@@ -22,8 +23,8 @@
           <path d="M8.5 16.43a5 5 0 0 1 7 0" />
         </svg>
         <div class="titles">
-          <h1 id="t-title">网络接入认证</h1>
-          <p id="t-subtitle">登录账号后即可访问互联网</p>
+          <h1 id="t-title"></h1>
+          <p id="t-subtitle"></p>
         </div>
         <button type="button" id="theme" class="icon" aria-label="切换主题">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -33,6 +34,15 @@
         </button>
       </header>
 
+      <noscript>
+        <section class="banner bad">当前浏览器已禁用脚本，请启用 JavaScript 后刷新门户页面。</section>
+      </noscript>
+
+      <section class="card loading-card" id="loading-card" aria-busy="true" aria-live="polite">
+        <progress class="prog" aria-label="正在加载门户状态"></progress>
+        <p class="loading-text">正在确认设备接入状态…</p>
+      </section>
+
       <section
         id="banner"
         class="banner"
@@ -41,7 +51,35 @@
         hidden
       ></section>
 
-      <section class="card" id="auth-card" aria-label="账号">
+      <section class="card" id="reverify-card" hidden aria-labelledby="reverify-h">
+        <h2 id="reverify-h">门户访问已锁定</h2>
+        <p class="reverify-note">
+          当前设备已完成登录，非重新验证不得再次访问门户页。如需查看认证状态、切换账号或退出登录，请重新输入账号密码进行验证。
+        </p>
+        <form id="reverify-form" novalidate>
+          <label
+            >用户名<input
+              name="username"
+              autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+              maxlength="32"
+          /></label>
+          <label
+            >密码<input
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+              maxlength="128"
+          /></label>
+          <p class="err" aria-live="assertive"></p>
+          <button class="primary" type="submit"><span>验证并进入</span></button>
+        </form>
+      </section>
+
+      <section class="card" id="auth-card" hidden aria-label="账号">
         <div class="tabs" role="tablist" aria-label="账号操作">
           <button
             type="button"
@@ -129,9 +167,7 @@
             /></label>
           <p class="err" aria-live="assertive"></p>
           <button class="primary" type="submit"><span>注册</span></button>
-          <p class="hint" id="t-register-hint">
-            每个设备只能注册一个账号，请牢记用户名和密码。
-          </p>
+          <p class="hint" id="t-register-hint"></p>
         </form>
       </section>
 
@@ -143,7 +179,7 @@
         </button>
       </section>
 
-      <section class="status" id="state-card" aria-labelledby="st-h">
+      <section class="status" id="state-card" hidden aria-labelledby="st-h">
         <h2 id="st-h">本机状态</h2>
         <dl class="kv">
           <dt>本设备</dt>
@@ -160,11 +196,9 @@
       </section>
 
       <footer>
-        <p id="t-footer">
-          本网络仅供授权用户使用。如遇到连接问题，请联系网络管理员。
-        </p>
+        <p id="t-footer"></p>
       </footer>
     </main>
-    <script src="portal.js"></script>
+    <script type="module" src="portal.js"></script>
   </body>
 </html>
