@@ -18,10 +18,24 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wno-sign-conve
 ODAC_TEST_LOG="$work/log" unshare -rnm sh -c 'mount -t sysfs sysfs /sys && ip link add odactest0 type dummy && exec "$1"' sh "$work/platform_test"
 # Run the netns test from $work too: when started as root, unshare -r maps only
 # uid 0, so files owned by another uid (a CI checkout) cannot be opened there.
-mkdir -p "$work/netns/tests" "$work/netns/device-access/files/usr/libexec"
+mkdir -p "$work/netns/tests" "$work/netns/device-access/files/usr/libexec" \
+	"$work/netns/device-access/files/etc/odac" "$work/netns/odac-opennds/patches"
 cp "$root/tests/platform_firewall_netns.sh" "$work/netns/tests/"
 cp "$root/tests/platform_firewall_egress.sh" "$work/netns/tests/"
+cp "$root/tests/platform_firewall_tproxy.sh" "$work/netns/tests/"
 cp "$root/device-access/files/usr/libexec/odac-firewall" "$work/netns/device-access/files/usr/libexec/"
-chmod +x "$work/netns/device-access/files/usr/libexec/odac-firewall"
+cp "$root/device-access/files/etc/odac/firewall-include" "$work/netns/device-access/files/etc/odac/"
+cp "$root/odac-opennds/patches/200-tproxy-and-no-flowtable.patch" "$work/netns/odac-opennds/patches/"
+chmod +x "$work/netns/device-access/files/usr/libexec/odac-firewall" \
+	"$work/netns/device-access/files/etc/odac/firewall-include"
 timeout 180 unshare -rnm sh "$work/netns/tests/platform_firewall_netns.sh"
 timeout 180 unshare -rnm sh "$work/netns/tests/platform_firewall_egress.sh"
+# Transparent-proxy path (UA3F TPROXY). Exit 77 means the kernel lacks nft
+# tproxy; report it as SKIPPED instead of passing silently.
+tproxy_rc=0
+timeout 180 unshare -rnm sh "$work/netns/tests/platform_firewall_tproxy.sh" || tproxy_rc=$?
+case "$tproxy_rc" in
+	0) ;;
+	77) echo 'SKIPPED: platform_firewall_tproxy.sh (no nft tproxy support)';;
+	*) exit "$tproxy_rc";;
+esac

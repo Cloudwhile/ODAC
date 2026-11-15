@@ -38,16 +38,21 @@ struct json_object *portal_dispatch(struct odac *c,struct json_object *r,struct 
   struct json_object *o=json_object_new_object(), *device=json_object_new_object(), *session=json_object_new_object();
   core_addstr(o,"csrf",peer->csrf); core_addstr(o,"mac",mac);
   json_object_object_add(o,"text",core_portal_texts(c));
-  time_t expiry=0; core_addstr(device,"mac",mac); core_addstr(device,"ip",ip); core_addstr(device,"policy",policy_name(policy_kind(c,mac,&expiry)));
+  time_t expiry=0; int kind=policy_kind(c,mac,&expiry);
+  if(!grant_has(c,mac) && RT(c)->online && !core_pending(c) && (s || kind==POLICY_WHITELIST || (!RT(c)->portal_enabled && kind==POLICY_NONE)))
+   policy_enforce(c,mac);
+  core_addstr(device,"mac",mac); core_addstr(device,"ip",ip); core_addstr(device,"policy",policy_name(kind));
   json_object_object_add(o,"device",device); json_object_object_add(session,"active",json_object_new_boolean(s!=NULL));
   if(s) {
-   core_addint(session,"expires_at",s->expires,1); sqlite3_stmt *q=db_prepare(c,"SELECT username FROM users WHERE id=?");
+   core_addint(session,"expires_at",s->expires,1);
+   json_object_object_add(session,"is_admin",json_object_new_boolean(s->is_admin));
+   sqlite3_stmt *q=db_prepare(c,"SELECT username FROM users WHERE id=?");
    if(q) { sqlite3_bind_int(q,1,s->user_id); if(sqlite3_step(q)==SQLITE_ROW) core_addstr(session,"username",(const char *)sqlite3_column_text(q,0)); } sqlite3_finalize(q);
   }
   json_object_object_add(o,"session",session);
   json_object_object_add(o,"authenticated",json_object_new_boolean(s!=NULL));
   json_object_object_add(o,"portal_enabled",json_object_new_boolean(RT(c)->portal_enabled));
-  json_object_object_add(o,"granted",json_object_new_boolean(s && s->authorized && RT(c)->online)); return core_ok(o);
+  json_object_object_add(o,"granted",json_object_new_boolean(RT(c)->online && (grant_has(c,mac) || (s && s->authorized)))); return core_ok(o);
  }
  if(strcmp(method,"register") && strcmp(method,"login") && strcmp(method,"logout")) return core_error("METHOD","Unknown portal method");
  if(!core_bool(r,"https")) return core_error("HTTPS_REQUIRED","HTTPS required");

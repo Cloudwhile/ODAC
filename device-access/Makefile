@@ -41,7 +41,9 @@ define Package/device-access
 	# It installs inert and ships the stock binary paths,
 	# so it cannot silently replace an existing instance; preflight refuses
 	# a stock opennds as well.
-	DEPENDS:=+libsqlite3 +libjson-c +libargon2 +ca-bundle +uhttpd +odac-opennds +firewall4 +nftables-json +conntrack +rpcd +uci +ubus +jshn +jsonfilter +curl +openssl-util
+	DEPENDS:=+libsqlite3 +libjson-c +libargon2 +ca-bundle +uhttpd +odac-opennds +firewall4 +nftables-json +conntrack +rpcd +uci +ubus +jshn +jsonfilter +curl +openssl-util +ip-full
+	# ip-full: the neighbor-table identity check parses iproute2 output; the
+	# BusyBox ip applet prints "ref N used a/b/c probes N STATE" and is refused.
 	# Keep build selection above; enforce the DNS-isolated backend at install time.
 	EXTRA_DEPENDS:=odac-opennds (>=10.3.1-r2)
 endef

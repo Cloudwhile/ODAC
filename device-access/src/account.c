@@ -68,7 +68,7 @@ struct json_object *account_login(struct odac *c,struct json_object *p,const cha
  if(strcmp(status,"ACTIVE") || (expires && expires<=RT(c)->now)) return core_error("NO_ACCESS","This account has no access");
  time_t policy_expiry=0; int kind=policy_kind(c,mac,&policy_expiry);
  if(kind<0 || kind==POLICY_BLACKLIST || kind==POLICY_EXPIRED) return core_error("DEVICE_BLOCKED","This device is blocked");
- if(policy_record(c,mac)) return core_error("DATABASE","Device could not be recorded");
+ if(policy_record_live(c,mac,policy_live_find(c,mac),1)) return core_error("DATABASE","Device could not be recorded");
  struct json_object *result=session_create(c,id,max,expires,mac);
  if(!core_bool(result,"ok")) return result;
  int saved=1;
@@ -102,7 +102,7 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  if(!strcmp(method,"users") || !strcmp(method,"registrations")) {
   int limit,offset; if(core_page(p,&limit,&offset)) return core_error("INVALID_INPUT","Invalid page");
   int users=!strcmp(method,"users");
-  sqlite3_stmt *q=db_prepare(c,users?"SELECT u.id,u.username,u.status,u.created_at,u.last_login,u.expires_at,u.max_devices,u.upload_kbps,u.download_kbps,(SELECT count(*) FROM device_bindings b WHERE b.user_id=u.id) AS device_count FROM users u ORDER BY u.id DESC LIMIT ? OFFSET ?":"SELECT u.id,u.username,u.status,r.created_at,r.note,r.mac,r.ip AS ipv4,r.hostname FROM users u JOIN registration_requests r ON r.user_id=u.id WHERE u.status='PENDING' ORDER BY u.id LIMIT ? OFFSET ?");
+  sqlite3_stmt *q=db_prepare(c,users?"SELECT u.id,u.username,u.status,u.is_admin,u.created_at,u.last_login,u.expires_at,u.max_devices,u.upload_kbps,u.download_kbps,(SELECT count(*) FROM device_bindings b WHERE b.user_id=u.id) AS device_count FROM users u ORDER BY u.id DESC LIMIT ? OFFSET ?":"SELECT u.id,u.username,u.status,r.created_at,r.note,r.mac,r.ip AS ipv4,r.hostname FROM users u JOIN registration_requests r ON r.user_id=u.id WHERE u.status='PENDING' ORDER BY u.id LIMIT ? OFFSET ?");
   if(q) { sqlite3_bind_int(q,1,limit); sqlite3_bind_int(q,2,offset); }
   return core_list(db_collect(q),db_scalar(c,users?"SELECT count(*) FROM users":"SELECT count(*) FROM users WHERE status='PENDING'",0));
  }
@@ -113,6 +113,7 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  if(s) { sqlite3_bind_int(s,1,id); if(sqlite3_step(s)==SQLITE_ROW) snprintf(status,sizeof(status),"%s",sqlite3_column_text(s,0)); } sqlite3_finalize(s);
  if(!status[0]) return core_error("NOT_FOUND","Account not found");
  const char *next=NULL,*sql=NULL; char hash[256]={0};
+ int has_admin=0,admin_val=0;
  if(!strcmp(action,"ban")) next="BANNED";
  else if(!strcmp(action,"unban") && !strcmp(status,"BANNED")) next="ACTIVE";
  else if(!strcmp(action,"disable")) next="DISABLED";
@@ -121,8 +122,20 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
  else if(!strcmp(action,"disconnect")) sql="";
  else if(!strcmp(action,"reset_password")) { if(account_hash(core_str(p,"password"),hash)) return core_error("INVALID_INPUT","Password must contain 6-128 characters"); sql="UPDATE users SET password_hash=? WHERE id=?"; }
  else if(!strcmp(action,"update")) {
-  if((core_has(p,"expires_at") && !core_number(p,"expires_at",0,ODAC_TIME_MAX,1)) || (core_has(p,"max_devices") && !core_number(p,"max_devices",1,ODAC_SESSIONS,0)) || (core_has(p,"upload_kbps") && !core_number(p,"upload_kbps",0,ODAC_RATE_MAX,1)) || (core_has(p,"download_kbps") && !core_number(p,"download_kbps",0,ODAC_RATE_MAX,1))) return core_error("INVALID_INPUT","Invalid account policy");
-  sql="UPDATE users SET expires_at=CASE WHEN ? THEN ? ELSE expires_at END,max_devices=CASE WHEN ? THEN ? ELSE max_devices END,upload_kbps=CASE WHEN ? THEN ? ELSE upload_kbps END,download_kbps=CASE WHEN ? THEN ? ELSE download_kbps END WHERE id=?";
+  if((core_has(p,"expires_at") && !core_number(p,"expires_at",0,ODAC_TIME_MAX,1)) || (core_has(p,"max_devices") && !core_number(p,"max_devices",1,ODAC_SESSIONS,1)) || (core_has(p,"upload_kbps") && !core_number(p,"upload_kbps",0,ODAC_RATE_MAX,1)) || (core_has(p,"download_kbps") && !core_number(p,"download_kbps",0,ODAC_RATE_MAX,1))) return core_error("INVALID_INPUT","Invalid account policy");
+  has_admin=core_has(p,"is_admin");
+  if(has_admin) {
+   struct json_object *av=json_object_object_get(p,"is_admin");
+   if(av && json_object_is_type(av,json_type_boolean)) admin_val=json_object_get_boolean(av)?1:0;
+   else if(core_number(p,"is_admin",0,1,0)) admin_val=(int)core_ll(p,"is_admin");
+   else return core_error("INVALID_INPUT","Invalid account policy");
+   if(admin_val) {
+    long long admins=db_scalar(c,"SELECT count(*) FROM users WHERE is_admin=1 AND id!=?",id);
+    if(admins<0) return core_error("DATABASE","Storage unavailable");
+    if(admins>=ODAC_MAX_ADMINS) return core_error("ADMIN_LIMIT","At most 2 administrator accounts are allowed");
+   }
+  }
+  sql="UPDATE users SET expires_at=CASE WHEN ? THEN ? ELSE expires_at END,max_devices=CASE WHEN ? THEN ? ELSE max_devices END,upload_kbps=CASE WHEN ? THEN ? ELSE upload_kbps END,download_kbps=CASE WHEN ? THEN ? ELSE download_kbps END,is_admin=CASE WHEN ? THEN ? ELSE is_admin END WHERE id=?";
  }
  if(next) sql="UPDATE users SET status=? WHERE id=?";
  if(!sql) return core_error("INVALID_STATE","Unsupported account action or transition");
@@ -133,7 +146,14 @@ struct json_object *account_admin(struct odac *c,const char *method,struct json_
   s=db_prepare(c,sql); if(!s) return core_error("DATABASE","Storage unavailable");
   if(!strcmp(action,"update")) {
    const char *keys[]={"expires_at","max_devices","upload_kbps","download_kbps"};
-   for(int i=0;i<4;i++) { struct json_object *v=NULL; int present=json_object_object_get_ex(p,keys[i],&v); sqlite3_bind_int(s,1+i*2,present); if(v) sqlite3_bind_int64(s,2+i*2,json_object_get_int64(v)); else sqlite3_bind_null(s,2+i*2); } sqlite3_bind_int(s,9,id);
+   for(int i=0;i<4;i++) {
+    struct json_object *v=NULL; int present=json_object_object_get_ex(p,keys[i],&v);
+    sqlite3_bind_int(s,1+i*2,present);
+    if(v) sqlite3_bind_int64(s,2+i*2,json_object_get_int64(v));
+    else if(i==1 && present) sqlite3_bind_int(s,2+i*2,RT(c)->default_devices);
+    else sqlite3_bind_null(s,2+i*2);
+   }
+   sqlite3_bind_int(s,9,has_admin); sqlite3_bind_int(s,10,admin_val); sqlite3_bind_int(s,11,id);
   } else if(next || hash[0]) { sqlite3_bind_text(s,1,next?next:hash,-1,SQLITE_TRANSIENT); sqlite3_bind_int(s,2,id); }
   else sqlite3_bind_int(s,1,id);
   rc=sqlite3_step(s); sqlite3_finalize(s);

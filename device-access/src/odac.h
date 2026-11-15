@@ -24,6 +24,7 @@ struct json_object *odac_platform_client(struct odac *ctx, const char *ip);
 /* Best-effort device name from DHCP leases and rpcd host hints; recording only. */
 int odac_platform_hostname(struct odac *ctx, const char *mac, const char *ip, char *out, size_t capacity);
 int odac_platform_auth(struct odac *ctx, const char *mac, int seconds, int upload, int download);
+int odac_platform_admin(struct odac *ctx, const char *mac, int seconds);
 int odac_platform_deauth(struct odac *ctx, const char *mac);
 int odac_platform_gate(struct odac *ctx, int online);
 struct json_object *odac_platform_wan(struct odac *ctx, time_t now);

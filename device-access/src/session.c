@@ -86,12 +86,15 @@ int session_valid(struct odac *c,struct core_session *s)
  if(!s || !s->mac[0] || s->expires<=RT(c)->now) return 0;
  time_t expires=0; int kind=policy_kind(c,s->mac,&expires);
  if(kind<0 || kind==POLICY_BLACKLIST || kind==POLICY_EXPIRED) return 0;
- sqlite3_stmt *q=db_prepare(c,"SELECT status,expires_at FROM users WHERE id=?"); int valid=0;
+ sqlite3_stmt *q=db_prepare(c,"SELECT status,expires_at,is_admin FROM users WHERE id=?"); int valid=0;
  if(q) {
   sqlite3_bind_int(q,1,s->user_id);
   int rc=sqlite3_step(q);
   if(rc!=SQLITE_ROW && rc!=SQLITE_DONE) core_close_gate(c);
-  if(rc==SQLITE_ROW) valid=!strcmp((const char *)sqlite3_column_text(q,0),"ACTIVE") && (sqlite3_column_type(q,1)==SQLITE_NULL || sqlite3_column_int64(q,1)>RT(c)->now);
+  if(rc==SQLITE_ROW) {
+   valid=!strcmp((const char *)sqlite3_column_text(q,0),"ACTIVE") && (sqlite3_column_type(q,1)==SQLITE_NULL || sqlite3_column_int64(q,1)>RT(c)->now);
+   s->is_admin=valid && sqlite3_column_int(q,2)==1;
+  }
  } else core_close_gate(c);
  sqlite3_finalize(q); return valid;
 }
@@ -99,10 +102,21 @@ int session_apply(struct odac *c,struct core_session *s)
 {
  int up,down;
  if(!session_valid(c,s)) { s->authorized=0; return core_deauth(c,s->mac,1)<0?ENFORCE_REVOKE_FAILED:ENFORCE_IDLE; }
- if(!RT(c)->online) { s->authorized=0; return core_deauth(c,s->mac,0)<0?ENFORCE_REVOKE_FAILED:ENFORCE_IDLE; }
+ int rem=(int)(s->expires-RT(c)->now);
+ if(!RT(c)->online) {
+  s->authorized=0;
+  if(s->is_admin) {
+   if(odac_platform_admin(c,s->mac,rem)) return ENFORCE_AUTH_FAILED;
+   return ENFORCE_IDLE;
+  }
+  return core_deauth(c,s->mac,0)<0?ENFORCE_REVOKE_FAILED:ENFORCE_IDLE;
+ }
  if(policy_rates(c,s->mac,s->user_id,&up,&down)) { core_close_gate(c); return ENFORCE_AUTH_FAILED; }
- s->authorized=grant_apply(c,s->mac,(int)(s->expires-RT(c)->now),up,down)==0;
- return s->authorized?ENFORCE_GRANTED:ENFORCE_AUTH_FAILED;
+ int rc=grant_apply_soft(c,s->mac,rem,up,down);
+ if(!rc && s->is_admin && odac_platform_admin(c,s->mac,rem)) { core_deauth(c,s->mac,1); rc=-1; }
+ s->authorized=(rc==0);
+ if(s->authorized) return ENFORCE_GRANTED;
+ return core_pending(c)?ENFORCE_REVOKE_FAILED:ENFORCE_AUTH_FAILED;
 }
 int session_revoke_user(struct odac *c,int user)
 {
@@ -153,5 +167,7 @@ struct json_object *session_create(struct odac *c,int user,int maximum,time_t ex
  snprintf(s->mac,sizeof(s->mac),"%s",mac); s->user_id=user; s->expires=RT(c)->now+c->config.session_seconds;
  if(expires && expires<s->expires) s->expires=expires;
  if(session_apply(c,s)<0) { core_deauth(c,mac,1); session_drop(s); return core_error("ENFORCEMENT_FAILED","Authorization failed"); }
- struct json_object *o=json_object_new_object(); core_addstr(o,"token",s->token); core_addint(o,"expires_at",s->expires,1); return core_ok(o);
+ struct json_object *o=json_object_new_object(); core_addstr(o,"token",s->token); core_addint(o,"expires_at",s->expires,1);
+ json_object_object_add(o,"is_admin",json_object_new_boolean(s->is_admin));
+ return core_ok(o);
 }

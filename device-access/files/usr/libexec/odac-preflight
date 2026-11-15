@@ -140,9 +140,12 @@ check_network() {
   if overlap "$gateway" "$mask" "$ip" "$prefix"; then fail "Subnet overlaps configured $section"; else [ "$?" = 1 ] || fail 'Invalid configured subnet'; fi
  done
  state=$(ubus call "network.interface.$section" status) || fail "Cannot inspect network $section"
- dev=$(printf '%s' "$state" | jsonfilter -e '@.l3_device')
+ # A down interface (e.g. an unplugged WAN port while the uplink is Wi-Fi)
+ # has no l3_device and no addresses; jsonfilter then exits non-zero, which
+ # must not abort the whole preflight under set -e.
+ dev=$(printf '%s' "$state" | jsonfilter -e '@.l3_device' || true)
  [ "$dev" != "$iface" ] || fail 'Runtime device shared with another network'
- addresses=$(printf '%s' "$state" | jsonfilter -e '@["ipv4-address"][*].address')
+ addresses=$(printf '%s' "$state" | jsonfilter -e '@["ipv4-address"][*].address' || true)
  for ip in $addresses; do
   prefix=$(printf '%s' "$state" | jsonfilter -e "@[\"ipv4-address\"][@.address=\"$ip\"].mask")
   if overlap "$gateway" "$mask" "$ip" "$prefix"; then fail "Subnet overlaps $section"; else [ "$?" = 1 ] || fail 'Invalid runtime subnet'; fi
@@ -217,6 +220,11 @@ if [ "${1:-}" = --config ]; then
 fi
 
 # --- admission backend ---------------------------------------------------------
+# Portal identity comes from "ip -4 neigh show" parsed in iproute2's format.
+# The BusyBox applet appends "ref N used a/b/c probes N" before the state, so
+# every client would fail neighbor verification ("cannot identify device").
+ip -V 2>&1 | grep -q iproute2 ||
+	fail '/sbin/ip is the BusyBox applet; install ip-full so client neighbor entries can be verified'
 # Only the dedicated odac-opennds package is used. Its init script starts
 # nothing until ODAC owns it and never changes WAN6 or the fw4 table. The
 # stock opennds package (whose postinst start changes network.wan6 and may

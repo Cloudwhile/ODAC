@@ -228,7 +228,14 @@ void odac_tick(struct odac *c, time_t now)
   r->online = want;
  }
  session_expire(c);
- if (refresh) { r->last_refresh = now; policy_apply_portal(c); }
+ if (refresh) {
+  if (c->config.enabled) policy_live(c, 0);
+  r->last_refresh = now;
+  policy_apply_portal(c);
+ } else if (c->config.enabled) {
+  int stale = !r->live || now < r->live_at || now - r->live_at >= ODAC_LIVE_SECONDS;
+  if (policy_live(c, ODAC_LIVE_SECONDS) && stale && r->online && !core_pending(c)) policy_admit_live(c);
+ }
  if (!r->last_cleanup || now < r->last_cleanup || now - r->last_cleanup >= ODAC_CLEANUP_SECONDS) {
   r->last_cleanup = now;
   db_cleanup(c);

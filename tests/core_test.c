@@ -8,14 +8,25 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int gate,auths,deauth_failure,passes;
+static int gate,auths,admin_auths,deauth_failure,passes;
 static const char *wan_state="ONLINE";
-static char last_auth[18];
-static int live_device;
+static char last_auth[18],last_admin_auth[18];
+static const char *auth_fail_mac;
+static int live_device, live_online;
+static const char *live_host="Alice-Phone",*live_ip="192.168.30.50",*live_access="wifi",*live_ssid="DormWiFi",*live_iface="br-odac";
+static long long live_up=1234, live_dn=5678;
 int odac_platform_gate(struct odac *c,int online) { (void)c; gate=online; return 0; }
 int odac_platform_auth(struct odac *c,const char *mac,int seconds,int upload,int download)
 {
- (void)c; assert(seconds>0); assert(upload>=0 && download>=0); assert(gate); auths++; snprintf(last_auth,sizeof(last_auth),"%s",mac); return 0;
+ (void)c; assert(seconds>0); assert(upload>=0 && download>=0); assert(gate);
+ if(auth_fail_mac && !strcmp(mac,auth_fail_mac)) return -1;
+ auths++; snprintf(last_auth,sizeof(last_auth),"%s",mac); return 0;
+}
+int odac_platform_admin(struct odac *c,const char *mac,int seconds)
+{
+ (void)c; assert(seconds>0);
+ if(auth_fail_mac && !strcmp(mac,auth_fail_mac)) return -1;
+ admin_auths++; snprintf(last_admin_auth,sizeof(last_admin_auth),"%s",mac); return 0;
 }
 int odac_platform_deauth(struct odac *c,const char *mac) { (void)c; (void)mac; return deauth_failure?-1:0; }
 struct json_object *odac_platform_wan(struct odac *c,time_t now)
@@ -36,8 +47,20 @@ struct json_object *odac_platform_devices(struct odac *c)
  /* The open-portal test needs a discoverable device; other tests want none. */
  if(!live_device) return a;
  struct json_object *d=json_object_new_object();
- core_addstr(d,"mac","02:00:00:00:00:10"); core_addstr(d,"ipv4","192.0.2.10");
- json_object_object_add(d,"online",json_object_new_boolean(1));
+ if(live_device==2) {
+  core_addstr(d,"mac","02:00:00:00:00:22");
+  if(live_ip) core_addstr(d,"ipv4",live_ip);
+  if(live_host) core_addstr(d,"hostname",live_host);
+  if(live_access) core_addstr(d,"access_type",live_access);
+  if(live_ssid) core_addstr(d,"ssid",live_ssid);
+  if(live_iface) core_addstr(d,"interface",live_iface);
+  if(live_up>=0) core_addint(d,"upload_bytes",live_up,1);
+  if(live_dn>=0) core_addint(d,"download_bytes",live_dn,1);
+  if(live_online>=0) json_object_object_add(d,"online",live_online?json_object_new_boolean(1):NULL);
+ } else {
+  core_addstr(d,"mac","02:00:00:00:00:10"); core_addstr(d,"ipv4","192.0.2.10");
+  json_object_object_add(d,"online",json_object_new_boolean(1));
+ }
  json_object_array_add(a,d); return a;
 }
 static struct json_object *call(struct odac *c,const char *scope,const char *method,const char *params,const char *token)
@@ -58,6 +81,9 @@ static void json_compat(void);
 static void portal_text_restart(void);
 static void schema_upgrade(void);
 static void portal_switch(void);
+static void offline_device_persistence(void);
+static void whitelist_reconnect_and_isolation(void);
+static void admin_account_limit_and_grant(void);
 static void upload(const char *text)
 {
  unlink(odac_test_restore); int fd=open(odac_test_restore,O_WRONLY|O_CREAT|O_EXCL,0600); assert(fd>=0);
@@ -165,6 +191,9 @@ int main(void)
  portal_text_restart();
  schema_upgrade();
  portal_switch();
+ offline_device_persistence();
+ whitelist_reconnect_and_isolation();
+ admin_account_limit_and_grant();
  printf("%d passed\n",passes); return 0;
 }
 /* The administrator can open the controlled network without touching the
@@ -271,7 +300,94 @@ static void schema_upgrade(void)
  assert(!sqlite3_prepare_v2(c.db,"SELECT count(*) FROM pragma_table_info('registration_requests') WHERE name IN ('ip','hostname')",-1,&s,NULL));
  check(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==2,"registration_requests gained the ip and hostname columns");
  sqlite3_finalize(s);
+ assert(!sqlite3_prepare_v2(c.db,"SELECT count(*) FROM pragma_table_info('devices') WHERE name IN ('hostname','ipv4','ipv6','access_type','ssid','interface','last_seen','upload_bytes','download_bytes')",-1,&s,NULL));
+ check(sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int(s,0)==9,"devices gained cached metadata columns");
+ sqlite3_finalize(s);
+ check(db_scalar(&c,"PRAGMA user_version",0)==4,"schema upgrade advances user_version to 4");
  odac_close(&c); unlink(path); assert(!rmdir(dir));
+}
+static struct json_object *find_dev(struct json_object *rep,const char *mac)
+{
+ struct json_object *a=data(rep);
+ for(size_t i=0;a && i<json_object_array_length(a);i++) {
+  struct json_object *d=json_object_array_get_idx(a,i);
+  if(!strcmp(core_str(d,"mac"),mac)) return d;
+ }
+ return NULL;
+}
+static int is_explicit_false(struct json_object *o,const char *key)
+{
+ struct json_object *v=NULL;
+ return json_object_object_get_ex(o,key,&v) && v && json_object_is_type(v,json_type_boolean) && !json_object_get_boolean(v);
+}
+static void offline_device_persistence(void)
+{
+ char dir[]="/tmp/odac-devpers-XXXXXX"; assert(mkdtemp(dir)); struct odac c={0};
+ wan_state="ONLINE"; live_device=2; live_online=1;
+ live_host="Alice-Phone"; live_ip="192.168.30.50"; live_access="wifi"; live_ssid="DormWiFi"; live_iface="br-odac";
+ live_up=1234; live_dn=5678;
+ snprintf(c.config.database,sizeof(c.config.database),"%s/db",dir);
+ snprintf(odac_test_backup,sizeof(odac_test_backup),"%s/backup.json",dir);
+ snprintf(odac_test_restore,sizeof(odac_test_restore),"%s/restore.json",dir);
+ c.config.enabled=1; c.config.max_users=20; c.config.max_devices=30; c.config.max_sessions=10;
+ c.config.session_seconds=3600; c.config.max_audit=100; c.config.db_max_kib=2048; c.config.wan_interval=5;
+ assert(!odac_open(&c));
+ long long seen_t1=odac_test_clock;
+ struct json_object *r=call(&c,"admin","devices","{}",NULL),*d=find_dev(r,"02:00:00:00:00:22");
+ check(core_bool(r,"ok") && d && !strcmp(core_str(d,"hostname"),"Alice-Phone") && core_bool(d,"online"),"live device metadata is visible while online");
+ json_object_put(r);
+ /* Device goes offline cleanly; cached metadata must persist across queries and restarts. */
+ live_device=0; odac_test_clock+=ODAC_LIVE_SECONDS+1;
+ odac_tick(&c,(time_t)odac_test_clock);
+ r=call(&c,"admin","devices","{}",NULL); d=find_dev(r,"02:00:00:00:00:22");
+ check(core_bool(r,"ok") && d && !strcmp(core_str(d,"hostname"),"Alice-Phone") && !strcmp(core_str(d,"ipv4"),"192.168.30.50") &&
+  !strcmp(core_str(d,"ssid"),"DormWiFi") && core_ll(d,"last_seen")==seen_t1 && core_ll(d,"upload_bytes")==1234 && core_ll(d,"download_bytes")==5678 &&
+  is_explicit_false(d,"online"),"offline device retains last known name, ip, traffic and last_seen");
+ json_object_put(r);
+ odac_close(&c); assert(!odac_open(&c));
+ r=call(&c,"admin","devices","{}",NULL); d=find_dev(r,"02:00:00:00:00:22");
+ check(core_bool(r,"ok") && d && !strcmp(core_str(d,"hostname"),"Alice-Phone") && is_explicit_false(d,"online"),"offline device metadata survives daemon restart");
+ json_object_put(r);
+ /* Partial discovery (e.g., STALE neighbor before DHCP resolves hostname) must never blank out the cached name. */
+ live_device=2; live_online=-1; live_host=""; live_ip="192.168.30.50"; live_up=-1; live_dn=-1;
+ odac_test_clock+=ODAC_LIVE_SECONDS+1;
+ r=call(&c,"admin","devices","{}",NULL); d=find_dev(r,"02:00:00:00:00:22");
+ check(core_bool(r,"ok") && d && !strcmp(core_str(d,"hostname"),"Alice-Phone") && core_ll(d,"upload_bytes")==1234,"empty live hostname never clears stored name");
+ json_object_put(r);
+ /* Reconnecting online with updated name/IP/traffic updates the persisted record. */
+ live_online=1; live_host="Alice-Phone-Pro"; live_ip="192.168.30.88"; live_up=200; live_dn=400;
+ odac_test_clock+=ODAC_REFRESH_SECONDS+1; long long seen_t2=odac_test_clock;
+ odac_tick(&c,(time_t)odac_test_clock);
+ live_device=0; odac_test_clock+=ODAC_LIVE_SECONDS+1;
+ r=call(&c,"admin","devices","{}",NULL); d=find_dev(r,"02:00:00:00:00:22");
+ check(core_bool(r,"ok") && d && !strcmp(core_str(d,"hostname"),"Alice-Phone-Pro") && !strcmp(core_str(d,"ipv4"),"192.168.30.88") &&
+  core_ll(d,"last_seen")==seen_t2 && core_ll(d,"upload_bytes")==200 && core_ll(d,"download_bytes")==400 && is_explicit_false(d,"online"),"reconnecting updates cached device record for subsequent offline display");
+ json_object_put(r);
+ /* Backup preserves cached metadata, and restore accepts both enriched backups and 3-key legacy device rows. */
+ r=call(&c,"admin","backup","{}",NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ struct json_object *bak=json_object_from_file(odac_test_backup); assert(bak);
+ struct json_object *bdevs=json_object_object_get(bak,"devices"); assert(bdevs && json_object_array_length(bdevs)==1);
+ check(!strcmp(core_str(json_object_array_get_idx(bdevs,0),"hostname"),"Alice-Phone-Pro"),"backup preserves cached device hostname");
+ struct json_object *legacy=json_object_new_object();
+ core_addstr(legacy,"mac","02:00:00:00:00:33"); core_addstr(legacy,"alias","legacy-dev"); core_addint(legacy,"first_seen",100,1);
+ json_object_array_add(bdevs,legacy);
+ upload(json_object_to_json_string_ext(bak,JSON_C_TO_STRING_PLAIN)); json_object_put(bak);
+ char params[512]; snprintf(params,sizeof(params),"{\"path\":\"%s\"}",odac_test_restore);
+ r=call(&c,"admin","restore",params,NULL); check(core_bool(r,"ok"),"restore accepts both full and legacy 3-key device records"); json_object_put(r);
+ r=call(&c,"admin","devices","{}",NULL); d=find_dev(r,"02:00:00:00:00:22");
+ check(d && !strcmp(core_str(d,"hostname"),"Alice-Phone-Pro") && find_dev(r,"02:00:00:00:00:33"),"restore keeps persisted metadata and imports legacy row");
+ json_object_put(r);
+ /* Offline device stays in list up to 24h (86400s) and is removed once offline > 24h. */
+ odac_test_clock=seen_t2+ODAC_OFFLINE_EXPIRE_SECONDS;
+ r=call(&c,"admin","devices","{}",NULL);
+ check(find_dev(r,"02:00:00:00:00:22")!=NULL,"offline device within 24 hours remains in device list");
+ json_object_put(r);
+ odac_test_clock=seen_t2+ODAC_OFFLINE_EXPIRE_SECONDS+1;
+ r=call(&c,"admin","devices","{}",NULL);
+ check(find_dev(r,"02:00:00:00:00:22")==NULL,"device offline for more than 24 hours is automatically removed from device list");
+ json_object_put(r);
+ live_device=0; live_online=0;
+ odac_close(&c); unlink(odac_test_backup); unlink(odac_test_restore); unlink(c.config.database); assert(!rmdir(dir));
 }
 static void json_compat(void)
 {
@@ -303,4 +419,116 @@ static void json_compat(void)
  o=parse("{\"a\":\"\xe5\xae\xbf\",\"b\":1}");
  check(o && !strcmp(core_str(o,"a"),"\xe5\xae\xbf") && core_ll(o,"b")==1,"keys and values survive mixed content");
  json_object_put(o);
+}
+static void whitelist_reconnect_and_isolation(void)
+{
+ char dir[]="/tmp/odac-wl-XXXXXX"; assert(mkdtemp(dir)); struct odac c={0};
+ wan_state="ONLINE"; live_device=0; auth_fail_mac="02:00:00:00:00:10"; auths=0;
+ snprintf(c.config.database,sizeof(c.config.database),"%s/db",dir);
+ c.config.enabled=1; c.config.max_users=20; c.config.max_devices=30; c.config.max_sessions=10;
+ c.config.session_seconds=3600; c.config.max_audit=100; c.config.db_max_kib=2048; c.config.wan_interval=5;
+ assert(!odac_open(&c));
+ struct json_object *r=call(&c,"admin","device_update","{\"mac\":\"02:00:00:00:00:10\",\"policy\":\"WHITELIST\"}",NULL);
+ check(core_bool(r,"ok") && gate && RT(&c)->online && !grant_has(&c,"02:00:00:00:00:10"),
+  "whitelisting an offline device succeeds without closing the WAN gate");
+ json_object_put(r);
+ /* After daemon restart while online, a whitelisted device is granted immediately. */
+ odac_close(&c);
+ live_device=1; auth_fail_mac=NULL; auths=0;
+ assert(!odac_open(&c));
+ check(grant_has(&c,"02:00:00:00:00:10") && auths==1,"whitelisted online device is automatically granted at startup");
+ /* Going offline on refresh drops the individual grant without closing the WAN gate. */
+ live_device=0; auth_fail_mac="02:00:00:00:00:10";
+ odac_test_clock+=ODAC_REFRESH_SECONDS+1; odac_tick(&c,(time_t)odac_test_clock);
+ check(gate && RT(&c)->online && !grant_has(&c,"02:00:00:00:00:10"),
+  "offline whitelisted device never closes the WAN gate for others");
+ /* Coming back online re-grants on the next live discovery tick without waiting for 30s refresh. */
+ live_device=1; auth_fail_mac=NULL; auths=0;
+ odac_test_clock+=ODAC_LIVE_SECONDS+1; odac_tick(&c,(time_t)odac_test_clock);
+ check(grant_has(&c,"02:00:00:00:00:10") && auths==1,
+  "reconnecting whitelisted device is re-granted on live discovery");
+ r=call(&c,"portal","status","{}",NULL);
+ check(core_bool(r,"ok") && !core_bool(data(r),"authenticated") && core_bool(data(r),"granted"),
+  "portal status reports granted without session for whitelisted device");
+ json_object_put(r);
+ /* Immediate grant when a whitelisted device hits portal status before the next tick. */
+ r=call(&c,"admin","device_update","{\"mac\":\"02:00:00:00:00:10\",\"policy\":\"NONE\"}",NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ auth_fail_mac="02:00:00:00:00:10"; live_device=0;
+ r=call(&c,"admin","device_update","{\"mac\":\"02:00:00:00:00:10\",\"policy\":\"WHITELIST\"}",NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ auth_fail_mac=NULL; auths=0;
+ r=call(&c,"portal","status","{}",NULL);
+ check(core_bool(r,"ok") && core_bool(data(r),"granted") && grant_has(&c,"02:00:00:00:00:10") && auths==1,
+  "portal status admits a newly connected whitelisted device immediately");
+ json_object_put(r);
+ /* Active session going offline temporarily keeps gate open and re-grants on reconnect. */
+ r=call(&c,"admin","device_update","{\"mac\":\"02:00:00:00:00:10\",\"policy\":\"NONE\"}",NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ r=call(&c,"portal","csrf","{}",NULL); char csrf[65]; snprintf(csrf,sizeof(csrf),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ char params[512]; snprintf(params,sizeof(params),"{\"username\":\"wluser\",\"password\":\"password10\",\"csrf\":\"%s\"}",csrf);
+ r=call(&c,"portal","register",params,NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ r=call(&c,"admin","approve","{\"ids\":[1]}",NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ r=call(&c,"portal","login",params,NULL); assert(core_bool(r,"ok")); json_object_put(r);
+ check(grant_has(&c,"02:00:00:00:00:10"),"logged-in session holds platform grant");
+ live_device=0; auth_fail_mac="02:00:00:00:00:10";
+ odac_test_clock+=ODAC_REFRESH_SECONDS+1; odac_tick(&c,(time_t)odac_test_clock);
+ check(gate && RT(&c)->online && !grant_has(&c,"02:00:00:00:00:10"),
+  "offline active session keeps WAN gate open for other devices");
+ live_device=1; auth_fail_mac=NULL; auths=0;
+ odac_test_clock+=ODAC_LIVE_SECONDS+1; odac_tick(&c,(time_t)odac_test_clock);
+ check(grant_has(&c,"02:00:00:00:00:10") && auths==1,
+  "returning active session device is automatically re-granted");
+ live_device=0; auth_fail_mac=NULL;
+ odac_close(&c); unlink(c.config.database); assert(!rmdir(dir));
+}
+static void admin_account_limit_and_grant(void)
+{
+ char dir[]="/tmp/odac-adm-XXXXXX"; assert(mkdtemp(dir)); struct odac c={0};
+ wan_state="ONLINE"; live_device=0; auth_fail_mac=NULL; auths=0; admin_auths=0;
+ snprintf(c.config.database,sizeof(c.config.database),"%s/db",dir);
+ c.config.enabled=1; c.config.max_users=20; c.config.max_devices=30; c.config.max_sessions=10;
+ c.config.session_seconds=3600; c.config.max_audit=100; c.config.db_max_kib=2048; c.config.wan_interval=5;
+ assert(!odac_open(&c));
+ char hash[256]; assert(!account_hash("password10",hash));
+ sqlite3_stmt *s=db_prepare(&c,"INSERT INTO users(username,password_hash,status,created_at,max_devices) VALUES(?,?,'ACTIVE',?,3)");
+ const char *names[3]={"admin1","admin2","user3"};
+ for(int i=0;i<3;i++) {
+  sqlite3_bind_text(s,1,names[i],-1,SQLITE_STATIC);
+  sqlite3_bind_text(s,2,hash,-1,SQLITE_TRANSIENT);
+  sqlite3_bind_int64(s,3,odac_test_clock);
+  assert(sqlite3_step(s)==SQLITE_DONE);
+  sqlite3_reset(s); sqlite3_clear_bindings(s);
+ }
+ sqlite3_finalize(s);
+ struct json_object *r=call(&c,"admin","user_update","{\"id\":1,\"action\":\"update\",\"is_admin\":1}",NULL);
+ check(core_bool(r,"ok"),"first administrator account can be configured"); json_object_put(r);
+ r=call(&c,"admin","user_update","{\"id\":2,\"action\":\"update\",\"is_admin\":true}",NULL);
+ check(core_bool(r,"ok"),"second administrator account can be configured"); json_object_put(r);
+ r=call(&c,"admin","user_update","{\"id\":3,\"action\":\"update\",\"is_admin\":1}",NULL);
+ check(!core_bool(r,"ok") && !strcmp(core_str(json_object_object_get(r,"error"),"code"),"ADMIN_LIMIT"),
+  "third administrator account is rejected with ADMIN_LIMIT");
+ json_object_put(r);
+ char csrf[65],params[512],token[65];
+ r=call(&c,"portal","csrf","{}",NULL); snprintf(csrf,sizeof(csrf),"%s",core_str(data(r),"csrf")); json_object_put(r);
+ auths=0; admin_auths=0;
+ snprintf(params,sizeof(params),"{\"username\":\"user3\",\"password\":\"password10\",\"csrf\":\"%s\"}",csrf);
+ r=call(&c,"portal","login",params,NULL);
+ check(core_bool(r,"ok") && !core_bool(data(r),"is_admin") && auths==1 && admin_auths==0,
+  "non-admin login grants internet access without management plane privilege");
+ json_object_put(r);
+ auths=0; admin_auths=0;
+ snprintf(params,sizeof(params),"{\"username\":\"admin1\",\"password\":\"password10\",\"csrf\":\"%s\"}",csrf);
+ r=call(&c,"portal","login",params,NULL);
+ snprintf(token,sizeof(token),"%s",core_str(data(r),"token"));
+ check(core_bool(r,"ok") && core_bool(data(r),"is_admin") && auths==1 && admin_auths==1 && !strcmp(last_admin_auth,"02:00:00:00:00:10"),
+  "admin account login grants both internet and single-AP management access");
+ json_object_put(r);
+ r=call(&c,"portal","status","{}",token);
+ check(core_bool(r,"ok") && core_bool(json_object_object_get(data(r),"session"),"is_admin"),
+  "portal status reports is_admin for an authenticated administrator session");
+ json_object_put(r);
+ /* Removing admin1's admin role allows promoting user3 and revokes admin1's active session. */
+ r=call(&c,"admin","user_update","{\"id\":1,\"action\":\"update\",\"is_admin\":0}",NULL);
+ check(core_bool(r,"ok"),"administrator privilege can be removed"); json_object_put(r);
+ r=call(&c,"admin","user_update","{\"id\":3,\"action\":\"update\",\"is_admin\":1}",NULL);
+ check(core_bool(r,"ok"),"another account can be promoted after freeing one of the 2 admin slots"); json_object_put(r);
+ odac_close(&c); unlink(c.config.database); assert(!rmdir(dir));
 }

@@ -22,8 +22,15 @@ assert 'command uci -t "$work/delta"' in helper
 assert 'network_update' in rpc and 'upload_cert' in rpc
 assert '--config' in preflight
 assert helper.index('uci add_list "opennds.@opennds[0].users_to_router=allow tcp port $https"') < helper.index('/usr/libexec/odac-preflight >/dev/null')
-assert 'curl --cacert "$cert" --resolve' in helper and '--noproxy' in helper
-assert 'ndsctl json' in helper and 'odacctl --wait-ready' in helper
+# openNDS's ndsRTR input chain rejects everything not listed, including the
+# on-gateway FAS landing port; a real phone got "connection refused" on it.
+assert helper.index('uci add_list "opennds.@opennds[0].users_to_router=allow tcp port $http"') < helper.index('/usr/libexec/odac-preflight >/dev/null')
+setup = (pathlib.Path(sys.argv[1]).parent / 'odac-setup').read_text()
+assert 'UCI add_list opennds.@opennds[0].users_to_router="allow tcp port $https"' in setup
+assert 'UCI add_list opennds.@opennds[0].users_to_router="allow tcp port $http"' in setup
+assert 'curl --cacert "$cert" --resolve' in helper and '--noproxy' in helper and '--retry-connrefused' in helper
+assert 'ndsctl json' in helper and 'odacctl --wait-ready' in helper and 'ODAC_NDS_WAIT:-30' in helper
+assert '/etc/init.d/odac reload' not in helper
 assert 'mv "$upload/cert.pem"' in helper and '[ "$links" = 1 ]' in helper
 assert '--upload-dir' in helper and "'drwx------:0'" in helper
 assert helper.index('cert=$work/upload-cert.pem') < helper.index('openssl x509 -in "$cert" -noout')
@@ -45,13 +52,13 @@ cp() { printf 'restore %s\n' "$2" >> "$LOG"; [ "$SCENARIO" != copy ]; }
 fw4() { printf 'fw4 %s\n' "$*" >> "$LOG"; [ "$SCENARIO" != firewall ]; }
 mock_config() { printf 'config\n' >> "$LOG"; [ "$SCENARIO" != config ]; }
 mock_opennds() { printf 'opennds %s\n' "$*" >> "$LOG"; [ "$SCENARIO" != opennds ]; }
-mock_odac() { printf 'odac %s\n' "$*" >> "$LOG"; [ "$SCENARIO" != reload ]; }
+mock_odac() { printf 'odac %s\n' "$*" >> "$LOG"; [ "$SCENARIO" != start ]; }
 mock_guard() { printf 'closed\n' >> "$LOG"; }
 accept_runtime() { printf 'probe\n' >> "$LOG"; [ "$SCENARIO" != probe ]; }
 '''
 with tempfile.TemporaryDirectory(prefix='odac-network-tests-') as tmp:
     log = pathlib.Path(tmp) / 'calls'
-    for scenario in ('success', 'copy', 'revert', 'firewall', 'config', 'opennds', 'reload', 'probe'):
+    for scenario in ('success', 'copy', 'revert', 'firewall', 'config', 'opennds', 'start', 'probe'):
         log.write_text('')
         env = dict(os.environ, LOG=str(log), SCENARIO=scenario)
         result = subprocess.run(['sh'], input=prelude + rollback + '\nfalse\nrollback\n', text=True, capture_output=True, env=env)
@@ -61,18 +68,19 @@ with tempfile.TemporaryDirectory(prefix='odac-network-tests-') as tmp:
         assert calls[-1] == 'cleanup'
         assert all('commit' not in call for call in calls)
         if scenario in ('copy', 'revert', 'firewall'):
-            assert 'odac reload' not in calls and 'opennds restart' not in calls, (scenario, calls)
+            assert 'odac start' not in calls and 'opennds restart' not in calls, (scenario, calls)
         if scenario != 'success':
             assert calls[-2] == 'closed', (scenario, calls)
             assert 'rollback apply failed' in result.stderr, (scenario, result.stderr)
         else:
-            assert calls.count('closed') == 1 and 'probe' in calls, calls
+            assert calls.count('closed') == 1 and 'probe' in calls and 'odac start' in calls, calls
     # A rejected validation/request must not restart services or restore files.
     log.write_text('')
     result = subprocess.run(['sh'], input=prelude + '\nchanged=0\n' + rollback + '\nfalse\nrollback\n', text=True, capture_output=True, env=env)
     assert log.read_text().splitlines() == ['cleanup']
 
-# Even a failed service stop must still attempt to install a closed guard.
+# Even a failed service stop must still attempt to install a closed guard, and
+# close_old must wait for odacd to exit asynchronously after procd stop.
 close_old = helper[helper.index('close_old() {'):helper.index('\naccept_runtime() {')]
 close_old = close_old.replace('/etc/init.d/odac', 'mock_odac').replace('/usr/libexec/odac-firewall', 'mock_guard')
 with tempfile.TemporaryDirectory(prefix='odac-close-tests-') as tmp:
@@ -80,14 +88,32 @@ with tempfile.TemporaryDirectory(prefix='odac-close-tests-') as tmp:
     for failed in ('none', 'stop', 'daemon', 'guard'):
         log.write_text('')
         script = r'''
+ODAC_CLOSE_WAIT=2
 old_iface=br-odac; old_gateway=192.168.46.1; old_http=2080; old_https=8443; old_upstream=''
 mock_odac() { printf 'stop\n' >> "$LOG"; [ "$FAILED" != stop ]; }
 pidof() { [ "$FAILED" = daemon ]; }
+sleep() { printf 'sleep\n' >> "$LOG"; }
 mock_guard() { printf 'init\n' >> "$LOG"; [ "$FAILED" != guard ]; }
 ''' + close_old + '\nclose_old\n'
         result = subprocess.run(['sh'], input=script, text=True, capture_output=True, env=dict(os.environ, LOG=str(log), FAILED=failed))
-        assert log.read_text().splitlines() == ['stop', 'init'], failed
+        expected = ['stop', 'sleep', 'sleep', 'init'] if failed == 'daemon' else ['stop', 'init']
+        assert log.read_text().splitlines() == expected, (failed, log.read_text().splitlines())
         assert (result.returncode == 0) == (failed == 'none'), failed
+    # Delayed daemon exit: exits after two poll cycles within ODAC_CLOSE_WAIT.
+    count_file = pathlib.Path(tmp) / 'count'
+    count_file.write_text('0')
+    log.write_text('')
+    script = r'''
+ODAC_CLOSE_WAIT=5
+old_iface=br-odac; old_gateway=192.168.46.1; old_http=2080; old_https=8443; old_upstream=''
+mock_odac() { printf 'stop\n' >> "$LOG"; }
+pidof() { n=$(cat "$CNT"); n=$((n + 1)); printf '%s' "$n" > "$CNT"; [ "$n" -le 2 ]; }
+sleep() { printf 'sleep\n' >> "$LOG"; }
+mock_guard() { printf 'init\n' >> "$LOG"; }
+''' + close_old + '\nclose_old\n'
+    result = subprocess.run(['sh'], input=script, text=True, capture_output=True, env=dict(os.environ, LOG=str(log), CNT=str(count_file)))
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == ['stop', 'sleep', 'sleep', 'init'], log.read_text().splitlines()
 
 # Execute the actual mode case, including owner-write acceptance and rejection
 # of group/other write, execute, setgid, sticky, and non-regular types.
@@ -120,5 +146,21 @@ with tempfile.TemporaryDirectory(prefix='odac-cert-tests-') as tmp:
         result = subprocess.run(['sh'], input=script, text=True, capture_output=True, env=env)
         assert result.returncode == 0, result.stderr
         assert directory.exists() != remove, relative
+# An unreachable daemon on a not-yet-enabled install is reported as
+# NOT_ENABLED; any other error, or an enabled install, is passed through.
+explain = rpc[rpc.index('explain_unavailable() {'):rpc.index('\ncase "${1:-}" in')]
+stubs = r'''
+jsonfilter() { case "$(cat)" in *'"code":"UNAVAILABLE"'*) echo UNAVAILABLE;; *'"code":"'*) echo OTHER;; esac; }
+uci() { [ -z "$ENABLED" ] && return 1; echo "$ENABLED"; }
+'''
+unavailable = '{"ok":false,"error":{"code":"UNAVAILABLE","message":"odacd is not reachable"}}'
+for enabled, response, expect in [('', unavailable, 'NOT_ENABLED'), ('0', unavailable, 'NOT_ENABLED'),
+                                  ('1', unavailable, 'UNAVAILABLE'), ('', '{"ok":false,"error":{"code":"DB"}}', 'DB'),
+                                  ('', '{"ok":true,"data":{}}', 'ok')]:
+    script = stubs + explain + "\nresponse=$RESP\nexplain_unavailable\nprintf '%s' \"$response\"\n"
+    result = subprocess.run(['sh', '-eu'], input=script, text=True, capture_output=True, env=dict(os.environ, ENABLED=enabled, RESP=response))
+    assert result.returncode == 0, (enabled, response, result.stderr)
+    assert (expect == 'ok' and result.stdout == response) or ('"code":"%s"' % expect) in result.stdout, (enabled, response, result.stdout)
+assert rpc.count('explain_unavailable') == 2
 print('network configuration contracts and rollback/permission/cleanup behavior passed')
 PY

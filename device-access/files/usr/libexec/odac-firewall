@@ -4,6 +4,7 @@
 # init IFACE GATEWAY HTTP_PORT HTTPS_PORT [UPSTREAM_IPV4...]
 # gate IFACE online|closed LEASE_SECONDS(1..90)
 # auth IFACE MAC IPV4 LEASE_SECONDS(1..90)
+# admin_auth IFACE MAC IPV4 LEASE_SECONDS(1..90)
 # deauth IFACE MAC IPV4
 # close IFACE
 # Requires nft >=1.0.9 (destroy element), the pinned openNDS nft backend,
@@ -76,6 +77,7 @@ table inet odac_guard {
     set controlled { type ifname; elements = { "$iface" }; }
     set online { type ifname; flags timeout; timeout 90s; }
     set clients { type ether_addr . ipv4_addr; flags timeout; timeout 90s; size 1024; }
+    set admins { type ether_addr . ipv4_addr; flags timeout; timeout 90s; size 64; }
     set replies { type ipv4_addr; flags timeout; timeout 90s; size 1024; }
     set upstream { type ipv4_addr; ${upstream_elements}}
     set blocked4 { type ipv4_addr; flags interval; elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }; }
@@ -85,6 +87,15 @@ table inet odac_guard {
         iifname "$iface" udp sport 68 udp dport 67 return
         iifname "$iface" ip daddr $gateway udp dport 53 return
         iifname "$iface" ip daddr $gateway tcp dport { 53, $http, $https, 2050 } return
+        iifname "$iface" fib daddr type local ether saddr . ip saddr @admins return
+        # A transparent proxy on the router (for example UA3F in TPROXY mode)
+        # delivers forwarded client traffic locally: the destination stays the
+        # remote address, but the packet takes the input path instead of
+        # forward. Admit only what forward_guard would admit: the gate is
+        # online, the MAC/IPv4 binding is authorised and the destination is
+        # neither an upstream portal nor a blocked range. Without such a proxy
+        # no input packet has a non-local destination, so this never matches.
+        iifname "$iface" fib daddr type != local iifname @online ip daddr != @upstream ip daddr != @blocked4 ether saddr . ip saddr @clients return
         iifname "$iface" drop
     }
     chain forward_guard {
@@ -125,15 +136,24 @@ EOF
         [ "$#" -eq 5 ] && mac_ok "$3" && ip_ok "$4" && number "$5" 90 || fail
         nft -f - <<EOF
 destroy element inet odac_guard clients { $3 . $4 }
+destroy element inet odac_guard admins { $3 . $4 }
 destroy element inet odac_guard replies { $4 }
 add element inet odac_guard clients { $3 . $4 timeout ${5}s }
 add element inet odac_guard replies { $4 timeout ${5}s }
+EOF
+        ;;
+    admin_auth)
+        [ "$#" -eq 5 ] && mac_ok "$3" && ip_ok "$4" && number "$5" 90 || fail
+        nft -f - <<EOF
+destroy element inet odac_guard admins { $3 . $4 }
+add element inet odac_guard admins { $3 . $4 timeout ${5}s }
 EOF
         ;;
     deauth)
         [ "$#" -eq 4 ] && mac_ok "$3" && ip_ok "$4" || fail
         nft -f - <<EOF
 destroy element inet odac_guard clients { $3 . $4 }
+destroy element inet odac_guard admins { $3 . $4 }
 destroy element inet odac_guard replies { $4 }
 EOF
         ;;
@@ -142,6 +162,7 @@ EOF
         nft -f - <<EOF
 flush set inet odac_guard online
 flush set inet odac_guard clients
+flush set inet odac_guard admins
 flush set inet odac_guard replies
 EOF
         ;;

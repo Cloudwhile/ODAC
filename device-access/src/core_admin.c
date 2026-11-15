@@ -1,6 +1,7 @@
 #include "core.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,23 +79,39 @@ struct json_object *core_admin(struct odac *c,const char *method,struct json_obj
  }
  return core_error("METHOD","Unknown admin method");
 }
+static int opt_str(struct json_object *o,const char *key,size_t max)
+{
+ struct json_object *v=NULL;
+ if(!json_object_object_get_ex(o,key,&v) || !v) return 1;
+ return json_object_is_type(v,json_type_string) && strlen(json_object_get_string(v))==(size_t)json_object_get_string_len(v) && core_text(core_str(o,key),max);
+}
 static int record_valid(struct json_object *o,int kind)
 {
- static const char *const userkeys[]={"username","password_hash","status","created_at","expires_at","max_devices","upload_kbps","download_kbps",NULL};
- static const char *const devicekeys[]={"mac","alias","first_seen",NULL};
+ static const char *const userkeys[]={"username","password_hash","status","created_at","expires_at","max_devices","upload_kbps","download_kbps","is_admin",NULL};
+ static const char *const devicekeys[]={"mac","alias","first_seen","hostname","ipv4","ipv6","access_type","ssid","interface","last_seen","upload_bytes","download_bytes",NULL};
  static const char *const bindingkeys[]={"mac","username",NULL};
  static const char *const policykeys[]={"mac","policy","expires_at","upload_kbps","download_kbps",NULL};
  const char *const *keys=kind==0?userkeys:kind==1?devicekeys:kind==2?bindingkeys:policykeys;
  if(!json_object_is_type(o,json_type_object) || !core_keys(o,keys)) return 0;
- for(int i=0;keys[i];i++) if(!core_has(o,keys[i])) return 0;
+ for(int i=0;keys[i];i++) if(((kind==0 && i<8) || (kind==1 && i<3) || kind>=2) && !core_has(o,keys[i])) return 0;
  if(kind==0) {
   const char *status=core_str(o,"status");
   if(!account_username_valid(core_str(o,"username")) || !account_hash_valid(core_str(o,"password_hash")) ||
    (strcmp(status,"ACTIVE") && strcmp(status,"PENDING") && strcmp(status,"REJECTED") && strcmp(status,"DISABLED") && strcmp(status,"BANNED")) ||
-   !core_number(o,"created_at",0,ODAC_TIME_MAX,0) || !core_number(o,"max_devices",1,ODAC_SESSIONS,0)) return 0;
+   !core_number(o,"created_at",0,ODAC_TIME_MAX,0) || !core_number(o,"max_devices",1,ODAC_SESSIONS,0) ||
+   (core_has(o,"is_admin") && !core_number(o,"is_admin",0,1,0))) return 0;
  }
  if(kind!=0) { char mac[18]; if(core_mac_normalize(core_str(o,"mac"),mac) || strcmp(mac,core_str(o,"mac"))) return 0; }
- if(kind==1) return core_has(o,"alias") && json_object_is_type(json_object_object_get(o,"alias"),json_type_string) && core_text(core_str(o,"alias"),128) && core_number(o,"first_seen",0,ODAC_TIME_MAX,0);
+ if(kind==1) {
+  struct json_object *ipv4=NULL;
+  if(json_object_object_get_ex(o,"ipv4",&ipv4) && ipv4 && (!json_object_is_type(ipv4,json_type_string) || !core_ipv4(core_str(o,"ipv4")))) return 0;
+  return core_has(o,"alias") && json_object_is_type(json_object_object_get(o,"alias"),json_type_string) && core_text(core_str(o,"alias"),128) &&
+   core_number(o,"first_seen",0,ODAC_TIME_MAX,0) && opt_str(o,"hostname",255) && opt_str(o,"ipv6",64) && opt_str(o,"access_type",32) &&
+   opt_str(o,"ssid",64) && opt_str(o,"interface",32) &&
+   (!core_has(o,"last_seen") || core_number(o,"last_seen",0,ODAC_TIME_MAX,1)) &&
+   (!core_has(o,"upload_bytes") || core_number(o,"upload_bytes",0,INT64_MAX,1)) &&
+   (!core_has(o,"download_bytes") || core_number(o,"download_bytes",0,INT64_MAX,1));
+ }
  if(kind==2) return account_username_valid(core_str(o,"username"));
  if(kind==3) { const char *policy=core_str(o,"policy"); if(strcmp(policy,"NONE") && strcmp(policy,"WHITELIST") && strcmp(policy,"BLACKLIST")) return 0; }
  return core_number(o,"expires_at",0,ODAC_TIME_MAX,1) && core_number(o,"upload_kbps",0,ODAC_RATE_MAX,1) && core_number(o,"download_kbps",0,ODAC_RATE_MAX,1);
@@ -102,11 +119,11 @@ static int record_valid(struct json_object *o,int kind)
 static int import_rows(struct odac *c,struct json_object *a,int kind)
 {
  const char *sql[]={
- "INSERT INTO users(username,password_hash,status,created_at,expires_at,max_devices,upload_kbps,download_kbps) VALUES(?,?,?,?,?,?,?,?)",
- "INSERT INTO devices(mac,alias,first_seen) VALUES(?,?,?)",
+ "INSERT INTO users(username,password_hash,status,created_at,expires_at,max_devices,upload_kbps,download_kbps,is_admin) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0))",
+ "INSERT INTO devices(mac,alias,first_seen,hostname,ipv4,ipv6,access_type,ssid,interface,last_seen,upload_bytes,download_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
  "INSERT INTO device_bindings(mac,user_id) VALUES(?,(SELECT id FROM users WHERE username=?))",
  "INSERT INTO device_policies(mac,policy,expires_at,upload_kbps,download_kbps) VALUES(?,?,?,?,?)"};
- const char *keys[][9]={{"username","password_hash","status","created_at","expires_at","max_devices","upload_kbps","download_kbps",NULL},{"mac","alias","first_seen",NULL},{"mac","username",NULL},{"mac","policy","expires_at","upload_kbps","download_kbps",NULL}};
+ const char *keys[][13]={{"username","password_hash","status","created_at","expires_at","max_devices","upload_kbps","download_kbps","is_admin",NULL},{"mac","alias","first_seen","hostname","ipv4","ipv6","access_type","ssid","interface","last_seen","upload_bytes","download_bytes",NULL},{"mac","username",NULL},{"mac","policy","expires_at","upload_kbps","download_kbps",NULL}};
  sqlite3_stmt *s=db_prepare(c,sql[kind]); if(!s) return -1;
  int failed=0;
  for(size_t i=0;i<json_object_array_length(a);i++) {
@@ -155,7 +172,12 @@ struct json_object *core_restore(struct odac *c,struct json_object *p)
   size_t count=json_object_array_length(arrays[i]);
   long long cap=i==0?core_ll(settings,"max_users"):i==2?core_ll(settings,"max_users")*core_ll(settings,"max_devices"):core_ll(settings,"max_devices");
   if(count>(size_t)cap) valid=0;
-  for(size_t j=0;valid && j<count;j++) if(!record_valid(json_object_array_get_idx(arrays[i],j),i)) valid=0;
+  int admins=0;
+  for(size_t j=0;valid && j<count;j++) {
+   struct json_object *rec=json_object_array_get_idx(arrays[i],j);
+   if(!record_valid(rec,i)) valid=0;
+   else if(i==0 && core_ll(rec,"is_admin")==1 && ++admins>ODAC_MAX_ADMINS) valid=0;
+  }
  }
  if(!valid) { json_object_put(o); return core_error("RESTORE_INVALID","Invalid backup records"); }
  if(db_exec(c,"BEGIN IMMEDIATE")) { json_object_put(o); return core_error("DATABASE","Cannot begin restore"); }

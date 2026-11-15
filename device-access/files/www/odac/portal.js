@@ -128,10 +128,12 @@
     if (dev) set($('st-dev'), [dev.ip || dev.ipv4, dev.mac].filter(Boolean).join(' · ') + (dev.policy === 'WHITELIST' ? '（免登录）' : dev.policy === 'BLACKLIST' ? '（已禁止）' : ''));
     else set($('st-dev'), '未识别');
     authed = !!(s && (s.active || s.username));
-    if (authed) set($('st-sess'), '已登录 ' + (s.username || '') + (s.expires_at ? '，有效至 ' + fmt(s.expires_at) : ''), 'ok');
+    var isAdmin = !!(s && s.is_admin);
+    var whitelisted = !!(dev && dev.policy === 'WHITELIST');
+    if (authed) set($('st-sess'), '已登录 ' + (s.username || '') + (isAdmin ? '（管理员）' : '') + (s.expires_at ? '，有效至 ' + fmt(s.expires_at) : ''), 'ok');
+    else if (whitelisted) set($('st-sess'), '免登录已放行', 'ok');
     else set($('st-sess'), open ? '无需登录' : '未登录', open ? 'ok' : 'muted');
     $('logout').hidden = !authed;
-    var whitelisted = !!(dev && dev.policy === 'WHITELIST');
     if (open) { $('auth-card').hidden = true; $('done-card').hidden = true; }
     else if (authed || whitelisted) { $('auth-card').hidden = true; $('done-card').hidden = true; }
     else if ($('done-card').hidden) $('auth-card').hidden = false;
@@ -139,7 +141,7 @@
     if (!secure()) banner('当前连接未加密，登录和注册仅能在 HTTPS 门户页面进行。', 'warn');
     else if (dev && dev.policy === 'BLACKLIST') banner('本设备已被管理员禁止接入。', 'bad');
     else if (open) banner('当前网络未启用认证，无需登录即可访问。', 'ok');
-    else if (authed) banner('已登录，可以访问互联网。', 'ok');
+    else if (authed) banner(isAdmin ? '已登录（管理员账号），可访问互联网及路由器管理后台 / SSH。' : '已登录，可以访问互联网。', 'ok');
     else if (whitelisted) banner('本设备已获准免登录接入。', 'ok');
     else banner(null);
   }

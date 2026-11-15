@@ -10,6 +10,8 @@ case "$method" in settings|network_update|upload_cert) ;; *) fail METHOD 'Unknow
 [ "$(id -u)" = 0 ] || fail PERMISSION 'Root required'
 
 # jshn is not nounset-safe. Wrap the request to inspect its type using the
+
+
 # public named-member API; json_get_type does not support an unnamed root.
 set +u
 . /usr/share/libubox/jshn.sh
@@ -108,6 +110,11 @@ new_cert=''; changed=0
 close_old() {
  close_failed=0
  /etc/init.d/odac stop >/dev/null 2>&1 || close_failed=1
+ wait_left=${ODAC_CLOSE_WAIT:-15}
+ while [ "$wait_left" -gt 0 ] && pidof odacd >/dev/null 2>&1; do
+  wait_left=$((wait_left - 1))
+  sleep 1
+ done
  ! pidof odacd >/dev/null 2>&1 || close_failed=1
  /usr/libexec/odac-firewall init "$old_iface" "$old_gateway" "$old_http" "$old_https" $old_upstream >/dev/null 2>&1 || close_failed=1
  [ "$close_failed" = 0 ]
@@ -116,8 +123,9 @@ accept_runtime() {
  # Query both control sockets rather than accepting successful procd registration.
  printf '{}' | /usr/bin/odacctl --wait-ready | jsonfilter -e '@.ok' | grep -qx true || return 1
  attempts=0
+ nds_wait=${ODAC_NDS_WAIT:-30}
  until ndsctl json >/dev/null 2>&1; do
-  attempts=$((attempts + 1)); [ "$attempts" -lt 10 ] || return 1
+  attempts=$((attempts + 1)); [ "$attempts" -lt "$nds_wait" ] || return 1
   sleep 1
  done
  /etc/init.d/opennds running >/dev/null 2>&1 && /etc/init.d/odac running >/dev/null 2>&1 || return 1
@@ -128,8 +136,8 @@ accept_runtime() {
  gateway=$(uci -q get odac.main.gateway) || return 1
  https=$(uci -q get odac.main.portal_https_port) || return 1
  http=$(uci -q get odac.main.portal_port) || return 1
- curl --noproxy '*' --fail --silent --show-error --connect-timeout 2 --max-time 5 "http://$gateway:$http/" >/dev/null 2>&1 || return 1
- curl --cacert "$cert" --resolve "$host:$https:$gateway" --noproxy '*' --fail --silent --show-error --connect-timeout 2 --max-time 5 "https://$host:$https/" >/dev/null 2>&1
+ curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --retry-max-time 15 --connect-timeout 2 --max-time 5 "http://$gateway:$http/" >/dev/null 2>&1 || return 1
+ curl --cacert "$cert" --resolve "$host:$https:$gateway" --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 --retry-max-time 15 --connect-timeout 2 --max-time 5 "https://$host:$https/" >/dev/null 2>&1
 }
 rollback() {
  rc=$?
@@ -148,7 +156,7 @@ rollback() {
    cp -p "$work/ownership.before" /etc/odac/ownership || rollback_failed=1
    fw4 check >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1 || rollback_failed=1
    if [ "$rollback_failed" = 0 ]; then
-    /usr/libexec/odac-config >/dev/null 2>&1 && /etc/init.d/opennds restart >/dev/null 2>&1 && /etc/init.d/odac reload >/dev/null 2>&1 && accept_runtime || rollback_failed=1
+    /usr/libexec/odac-config >/dev/null 2>&1 && /etc/init.d/opennds restart >/dev/null 2>&1 && /etc/init.d/odac start >/dev/null 2>&1 && accept_runtime || rollback_failed=1
    fi
    if [ "$rollback_failed" != 0 ]; then
     close_old || echo 'CRITICAL: cannot stop ODAC and reinstall the closed guard' >&2
@@ -266,6 +274,7 @@ if [ "$active" = 1 ]; then
  uci set "opennds.@opennds[0].fasport=$http"
  uci -q delete 'opennds.@opennds[0].users_to_router' || true
  uci add_list "opennds.@opennds[0].users_to_router=allow tcp port $https"
+ uci add_list "opennds.@opennds[0].users_to_router=allow tcp port $http"
  uci set "firewall.odac_http.dest_port=$http"
  uci set "firewall.odac_https.dest_port=$https"
  uci commit opennds && uci commit firewall || fail UCI 'Cannot update active service configuration'
@@ -273,7 +282,7 @@ if [ "$active" = 1 ]; then
  /usr/libexec/odac-firewall init "$iface" "$gateway" "$http" "$https" $(uci -q get odac.main.upstream || true) || fail GUARD 'Cannot install closed guard for updated settings'
  fw4 check >&2 && fw4 reload >&2 || fail FIREWALL 'Firewall validation or reload failed'
  /etc/init.d/opennds restart >&2 || fail APPLY 'openNDS could not apply the new settings'
- /usr/libexec/odac-config >&2 && /etc/init.d/odac reload >&2 || fail APPLY 'Updated configuration could not be activated'
+ /usr/libexec/odac-config >&2 && /etc/init.d/odac start >&2 || fail APPLY 'Updated configuration could not be activated'
  accept_runtime || fail APPLY 'Updated services failed runtime acceptance probes'
  odac_ownership_set gateway "$gateway"
  for section in $sections; do

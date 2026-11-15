@@ -6,4 +6,28 @@ gateway=$(uci -q get odac.main.gateway)
 http=$(uci -q get odac.main.portal_port)
 https=$(uci -q get odac.main.portal_https_port)
 # shellcheck disable=SC2046 # one argument per configured upstream address
-exec /usr/libexec/odac-firewall init "$iface" "$gateway" "$http" "$https" $(uci -q get odac.main.upstream || true)
+/usr/libexec/odac-firewall init "$iface" "$gateway" "$http" "$https" $(uci -q get odac.main.upstream || true)
+
+# Transparent proxies (e.g. UA3F in TPROXY mode) route forwarded client traffic
+# through the input path while keeping the remote IPv4 destination. After
+# odac_guard (priority -10) verifies the client binding, gate state and
+# destination, fw4's zone input chain (priority 0) must also pass non-local
+# traffic instead of rejecting it at the end of input_<zone>.
+zone=$(uci -q get odac.main.zone || true)
+case "$zone" in
+	''|*[!a-zA-Z0-9_]*) exit 0 ;;
+esac
+if [ "$(uci -q get odac.main.enabled || echo 0)" = 1 ] &&
+   [ ! -e /etc/nftables.d/90-odac-retired.nft ] &&
+   nft list chain inet fw4 "input_$zone" >/dev/null 2>&1; then
+	if ! nft list chain inet fw4 "input_$zone" | grep -q 'allow guard-verified tproxy'; then
+		nft -f - <<EOF
+insert rule inet fw4 input_$zone iifname "$iface" meta nfproto ipv4 fib daddr type != local accept comment "!odac: allow guard-verified tproxy"
+EOF
+	fi
+	if ! nft list chain inet fw4 "input_$zone" | grep -q 'allow guard-verified admin'; then
+		nft -f - <<EOF
+insert rule inet fw4 input_$zone iifname "$iface" meta nfproto ipv4 fib daddr type local accept comment "!odac: allow guard-verified admin"
+EOF
+	fi
+fi

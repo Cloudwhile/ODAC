@@ -110,10 +110,12 @@ struct json_object *core_settings_update(struct odac *c,struct json_object *p)
  if(s) { sqlite3_bind_text(s,1,json_object_to_json_string_ext(o,JSON_C_TO_STRING_PLAIN),-1,SQLITE_TRANSIENT); rc=sqlite3_step(s); }
  sqlite3_finalize(s); json_object_put(o);
  if(rc!=SQLITE_DONE || core_settings_load(c)) { core_close_gate(c); return core_error("DATABASE","Settings could not be saved"); }
- int enforce=session_reconcile(c,0,c->config.max_sessions); policy_refresh(c); db_cleanup(c);
+ int enforce=session_reconcile(c,0,c->config.max_sessions);
  /* Switching the portal changes who may pass: re-apply the device policies so
   * admitted devices are granted and revoked devices stay revoked. */
- if(switched) { policy_apply_portal(c); db_audit(c,"admin","portal_enabled",RT(c)->portal_enabled?"on":"off",""); }
+ if(switched) { if(c->config.enabled) policy_live(c,0); policy_apply_portal(c); db_audit(c,"admin","portal_enabled",RT(c)->portal_enabled?"on":"off",""); }
+ else policy_refresh(c);
+ db_cleanup(c);
  if(core_pending(c)) enforce=-1;
  return core_enforced(enforce,core_settings(c));
 }
@@ -130,8 +132,8 @@ struct json_object *core_backup(struct odac *c,struct json_object *p)
  json_object_object_add(o,"settings",settings);
  const char *names[]={"users","devices","bindings","policies"};
  const char *sql[]={
- "SELECT username,password_hash,status,created_at,expires_at,max_devices,upload_kbps,download_kbps FROM users ORDER BY id",
- "SELECT mac,alias,first_seen FROM devices ORDER BY mac",
+ "SELECT username,password_hash,status,created_at,expires_at,max_devices,upload_kbps,download_kbps,is_admin FROM users ORDER BY id",
+ "SELECT mac,alias,first_seen,hostname,ipv4,ipv6,access_type,ssid,interface,last_seen,upload_bytes,download_bytes FROM devices ORDER BY mac",
  "SELECT b.mac,u.username FROM device_bindings b JOIN users u ON u.id=b.user_id ORDER BY b.mac,u.username",
  "SELECT mac,policy,expires_at,upload_kbps,download_kbps FROM device_policies ORDER BY mac"};
  if(db_exec(c,"BEGIN")) { json_object_put(o); return core_error("DATABASE","Backup snapshot failed"); }

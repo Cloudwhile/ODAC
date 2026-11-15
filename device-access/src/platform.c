@@ -241,6 +241,29 @@ fail:
     if (raw) json_object_put(raw);
     return -1;
 }
+int odac_platform_admin(struct odac *ctx, const char *mac, int seconds)
+{
+    if (!odac_platform_valid_mac(mac) || seconds < 1 || seconds > 31536000) return -1;
+    if (ctx != owner || !ready) return -1;
+    struct grant *g = grant_slot(mac, 1);
+    if (!g) return -1;
+    char ip[16];
+    if (g->mac[0] && odac_platform_valid_ipv4(g->ip)) {
+        snprintf(ip, sizeof(ip), "%s", g->ip);
+    } else {
+        char *neigh = neighbors();
+        int bound = neigh && !odac_platform_neighbor_ip(neigh, ctx->config.interface, mac, ip);
+        free(neigh);
+        if (!bound) return -1;
+        snprintf(g->mac, sizeof(g->mac), "%s", mac);
+        snprintf(g->ip, sizeof(g->ip), "%s", ip);
+    }
+    char lease[8];
+    snprintf(lease, sizeof(lease), "%d", seconds < ODAC_PLATFORM_LEASE ? seconds : ODAC_PLATFORM_LEASE);
+    const char *fw[] = {ODAC_FIREWALL, "admin_auth", ctx->config.interface, mac, ip, lease, NULL};
+    if (command(fw)) { revoke_guard(ctx, mac, ip); return -1; }
+    return 0;
+}
 int odac_platform_deauth(struct odac *ctx, const char *mac)
 {
     if (ctx != owner || !ready || !odac_platform_valid_mac(mac)) return -1;

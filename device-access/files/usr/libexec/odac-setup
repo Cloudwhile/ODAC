@@ -288,7 +288,12 @@ UCI -q delete opennds.@opennds[0].fasremoteip || true
 UCI -q delete opennds.@opennds[0].fasremotefqdn || true
 UCI -q delete opennds.@opennds[0].users_to_router || true
 # users_to_router is a list option; setting it as a string makes add_list fail.
+# openNDS's ndsRTR input chain (priority -100) ends in a reject, so both the
+# portal HTTPS port and the on-gateway FAS landing port must be listed; the
+# ndsNET forward rule for fasport does not apply to traffic bound for the
+# gateway itself, and clients would get "connection refused" on the landing.
 UCI add_list opennds.@opennds[0].users_to_router="allow tcp port $https"
+UCI add_list opennds.@opennds[0].users_to_router="allow tcp port $http"
 
 # fw4 script includes run outside the inet fw4 table.
 UCI set firewall.odac_guard=include

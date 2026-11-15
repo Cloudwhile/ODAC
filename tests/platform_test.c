@@ -92,6 +92,10 @@ static void neighbors(void)
     CHECK(!odac_platform_neighbor_matches("192.168.50.10 dev br-guest lladdr aa:bb:cc:dd:ee:01 REACHABLE\n"
                                           "192.168.50.10 dev br-lan lladdr aa:bb:cc:dd:ee:01 REACHABLE\n", "br-guest", "192.168.50.10", "aa:bb:cc:dd:ee:01"));
     CHECK(!odac_platform_neighbor_matches("192.168.50.10 dev br-guest lladdr aa:bb:cc:dd:ee:01 router REACHABLE\n", "br-guest", "192.168.50.10", "aa:bb:cc:dd:ee:01"));
+    /* BusyBox ip applet format: refused, which is why device-access requires ip-full. */
+    CHECK(!odac_platform_neighbor_matches("192.168.50.10 dev br-guest lladdr aa:bb:cc:dd:ee:01 ref 1 used 0/0/0 probes 1 REACHABLE\n", "br-guest", "192.168.50.10", "aa:bb:cc:dd:ee:01"));
+    /* iproute2 6.x prints a trailing space after the state. */
+    CHECK(odac_platform_neighbor_matches("192.168.50.10 dev br-guest lladdr aa:bb:cc:dd:ee:01 DELAY \n", "br-guest", "192.168.50.10", "aa:bb:cc:dd:ee:01"));
     CHECK(!odac_platform_neighbor_matches("", "br-guest", "192.168.50.10", "aa:bb:cc:dd:ee:01"));
 }
 
@@ -250,6 +254,11 @@ static void platform_commands(const char *log)
     text = slurp(log);
     CHECK(text && strstr(text, "ndsctl|deauth|aa:bb:cc:dd:ee:01|\n"));
     CHECK(text && strstr(text, "ndsctl|auth|aa:bb:cc:dd:ee:01|2|0|15000|0|0|\n"));
+
+    CHECK(truncate(log, 0) == 0);
+    CHECK(odac_platform_admin(&ctx, "aa:bb:cc:dd:ee:01", 3600) == 0);
+    text = slurp(log);
+    CHECK(text && strstr(text, "fw|admin_auth|odactest0|aa:bb:cc:dd:ee:01|192.168.50.10|90|\n"));
 
     CHECK(truncate(log, 0) == 0);
     CHECK(odac_platform_deauth(&ctx, "aa:bb:cc:dd:ee:01") == 0);

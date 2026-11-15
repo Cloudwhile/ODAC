@@ -18,6 +18,8 @@
 #define ODAC_LIVE_SECONDS 10
 #define ODAC_CLEANUP_SECONDS 3600
 #define ODAC_RETENTION_SECONDS (30LL * 86400)
+#define ODAC_OFFLINE_EXPIRE_SECONDS (24LL * 3600)
+#define ODAC_MAX_ADMINS 2
 #define ODAC_WAN_LOG_SECONDS 60
 #define ODAC_PAGE_DEFAULT 100
 #define ODAC_PAGE_MAX 500
@@ -54,7 +56,7 @@ extern long long odac_test_clock;
 enum { POLICY_NONE = 0, POLICY_WHITELIST = 1, POLICY_BLACKLIST = 2, POLICY_EXPIRED = 3 };
 enum { ENFORCE_REVOKE_FAILED = -2, ENFORCE_AUTH_FAILED = -1, ENFORCE_IDLE = 0, ENFORCE_GRANTED = 1 };
 
-struct core_session { char token[65], mac[18]; int user_id, authorized; time_t expires; };
+struct core_session { char token[65], mac[18]; int user_id, authorized, is_admin; time_t expires; };
 struct core_peer { char ip[16], csrf[65]; time_t seen, csrf_expires, window, auth_window; unsigned hits, auth_hits; };
 struct core_runtime {
  struct core_session sessions[ODAC_SESSIONS];
@@ -158,13 +160,17 @@ int policy_kind(struct odac *c, const char *mac, time_t *expires);
 const char *policy_name(int kind);
 int policy_rates(struct odac *c, const char *mac, int user, int *up, int *down);
 int policy_record(struct odac *c, const char *mac);
+int policy_record_live(struct odac *c, const char *mac, struct json_object *d, int strict);
+void policy_sync(struct odac *c, struct json_object *live);
 struct json_object *policy_live(struct odac *c, int max_age);
 struct json_object *policy_live_find(struct odac *c, const char *mac);
 int policy_enforce(struct odac *c, const char *mac);
 void policy_expire(struct odac *c);
+void policy_admit_live(struct odac *c);
 void policy_refresh(struct odac *c);
 /* Re-apply admission after the administrator toggles the portal. */
 void policy_apply_portal(struct odac *c);
+void policy_prune_offline(struct odac *c);
 struct json_object *policy_devices(struct odac *c, struct json_object *p);
 struct json_object *policy_update(struct odac *c, struct json_object *p);
 struct json_object *policy_disconnect(struct odac *c, struct json_object *p);
