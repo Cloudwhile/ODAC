@@ -126,7 +126,7 @@ missing=''
 for required in \
 	base:libjson-c base:ca-bundle base:uhttpd base:firewall4 \
 	base:nftables-json base:rpcd base:uci base:ubus base:jsonfilter \
-	base:jshn base:openssl-util \
+	base:jshn base:openssl-util base:ip-full \
 	packages:libsqlite3 packages:curl packages:conntrack \
 	packages:libmicrohttpd-no-ssl \
 	luci:luci-base luci:rpcd-mod-luci
@@ -199,7 +199,7 @@ case "$1" in
 			PACKAGE_libsqlite3 PACKAGE_libjson-c PACKAGE_ca-bundle PACKAGE_uhttpd \
 			PACKAGE_libmicrohttpd-no-ssl PACKAGE_firewall4 PACKAGE_nftables-json PACKAGE_conntrack \
 			PACKAGE_rpcd PACKAGE_uci PACKAGE_ubus PACKAGE_jshn PACKAGE_jsonfilter \
-			PACKAGE_curl PACKAGE_openssl-util PACKAGE_luci-base PACKAGE_rpcd-mod-luci
+			PACKAGE_curl PACKAGE_openssl-util PACKAGE_ip-full PACKAGE_luci-base PACKAGE_rpcd-mod-luci
 		do
 			printf 'CONFIG_%s=m\n' "$symbol" >> .config
 		done

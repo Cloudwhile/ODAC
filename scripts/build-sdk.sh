@@ -106,7 +106,7 @@ install_feed_package() {
 
 # Runtime dependencies of the three ODAC packages, by owning feed:
 #   base:    libjson-c ca-bundle uhttpd firewall4 nftables-json rpcd uci
-#            ubus jshn jsonfilter openssl-util
+#            ubus jshn jsonfilter openssl-util ip-full
 #   packages: libsqlite3 curl conntrack libmicrohttpd-no-ssl
 #   luci:    luci-base rpcd-mod-luci
 #
@@ -130,6 +130,7 @@ install_feed_package base ubus
 install_feed_package base jshn
 install_feed_package base jsonfilter
 install_feed_package base openssl-util
+install_feed_package base ip-full
 install_feed_package packages libsqlite3
 install_feed_package packages curl
 install_feed_package packages conntrack
@@ -219,7 +220,7 @@ for symbol in \
 	PACKAGE_libsqlite3 PACKAGE_libjson-c PACKAGE_libargon2 PACKAGE_ca-bundle \
 	PACKAGE_uhttpd PACKAGE_libmicrohttpd-no-ssl PACKAGE_firewall4 PACKAGE_nftables-json \
 	PACKAGE_conntrack PACKAGE_rpcd PACKAGE_uci PACKAGE_ubus PACKAGE_jshn \
-	PACKAGE_jsonfilter PACKAGE_curl PACKAGE_openssl-util \
+	PACKAGE_jsonfilter PACKAGE_curl PACKAGE_openssl-util PACKAGE_ip-full \
 	PACKAGE_luci-base PACKAGE_rpcd-mod-luci
 do
 	require_enabled "$symbol"

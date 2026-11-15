@@ -264,13 +264,35 @@ class Deployment(unittest.TestCase):
             script = f'set -eu\nfail() {{ exit 1; }}; http={http}; https={https}\n' + ports
             self.assertEqual(subprocess.run(['sh', '-c', script], timeout=5).returncode, expected)
 
+    def test_preflight_tolerates_down_interfaces(self):
+        # Seen on the physical router: the wired WAN port is unplugged because
+        # the uplink is Wi-Fi, so network.interface.wan has no l3_device and
+        # no addresses. jsonfilter exits 1 on an empty match, which under
+        # set -e silently aborted the whole preflight with no message.
+        source = (LIBEXEC / 'odac-preflight').read_text()
+        block = source[source.index('overlap() {'):source.index('config_load network')]
+        stubs = ('set -e\n'
+                 'fail() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+                 'network=odac; iface=br-odac; gateway=192.168.30.1; mask=255.255.255.0\n'
+                 'config_get() { case "$3" in proto) eval "$2=dhcp";; device) eval "$2=eth0";; *) eval "$2=";; esac; }\n'
+                 'ubus() { printf \'{"up":false}\'; }\n'
+                 'jsonfilter() { cat >/dev/null; [ -n "$JF_OUT" ] || return 1; printf "%s\\n" "$JF_OUT"; }\n')
+        script = stubs + block + '\ncheck_network wan\necho survived\n'
+        for output, expected, marker in (('', 0, 'survived'),
+                                         ('br-odac', 1, 'Runtime device shared')):
+            with self.subTest(l3_device=output or 'absent'):
+                result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,
+                                        env=dict(os.environ, JF_OUT=output), timeout=5)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn(marker, result.stdout + result.stderr)
+
     def test_network_config_helper_contract(self):
         helper = (LIBEXEC / 'odac-network-config').read_text()
         self.assertIn("json_add_object data", helper)
         self.assertIn("json_add_boolean ok 1", helper)
         self.assertIn("odac_firewall_section_unchanged", helper)
         self.assertIn("/etc/init.d/opennds restart", helper)
-        self.assertIn("/etc/init.d/odac reload", helper)
+        self.assertIn("/etc/init.d/odac start", helper)
         self.assertIn("odac-setup.lock", helper)
         self.assertIn('--upload-dir', helper)
         self.assertIn('"$upload/cert.pem"', helper)
